@@ -467,7 +467,15 @@ sudo install -m 0644 /dev/null /etc/default/geoframe # 出力に影響する設�
 
 ### 7.4 Drive の読み取りを止める・戻す
 
-Drive の鍵を消さずに、読み取りだけを止められます。`/etc/default/geoframe-rs`に次の行を置き、`sudo systemctl restart geoframe-rs`で反映します。
+Drive の鍵を消さずに、読み取りだけを止められます。
+
+止める前に、Drive の写真の取り込みが終わっていることを確かめます。Drive で差し替えた写真は、新しい画像を作り終えるまで表示用の画像が無い状態になり、その途中で止めると、以前は見えていた写真も再開まで表示できません。
+
+1. Drive への写真の追加・差し替えを止める。
+2. 運用タブで「同期をいま回す」を実行し、`index_drive`と`fetch_derivatives`が失敗せずに終わることを見る（原本の取得は 1 周で`GEOFRAME_FETCH_PER_CYCLE`枚まで）。
+3. 管理画面の「表示ファイル未生成」が 0 になるまで 2 をくり返す。0 にならないときは、位置の無いローカルの写真（もともと画像を作らない）か、取得に失敗し続けている写真が残っているので、内訳を確かめてから決める。
+
+そのあと`/etc/default/geoframe-rs`に次の行を置き、`sudo systemctl restart geoframe-rs`で反映します。
 
 ```sh
 GEOFRAME_DRIVE_SYNC=0

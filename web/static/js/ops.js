@@ -475,7 +475,7 @@ function postOps(kind, path, body, okText, opts = {}){
     closeConfirm = kind === 'drive_release';                 // 許可を出した: 確認の段は閉じる
   }, e => {
     const msg = e && e.message ? e.message : '';
-    toast(opsErrorText(e, opts.errors), true);
+    toast(opsErrorText(e, opts.errors), msg !== 'drive_sync_off');   // 設定で止めているだけなので、エラーの色にしない
     /* 保留が変わった・無い・解除できない: 確認の段は閉じて読み直す（busy・too_soon は開いたまま、待ってやり直せる） */
     closeConfirm = msg === 'hold_changed' || msg === 'no_hold' || msg === 'not_releasable' || msg === 'drive_sync_off';
   }).then(() => {

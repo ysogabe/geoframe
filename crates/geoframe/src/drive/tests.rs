@@ -4337,6 +4337,44 @@ fn turning_sync_back_on_resumes_reading() {
     assert_eq!(derivative_files(&e).len(), 4);
 }
 
+/// 設定は再起動で変わる。同じ DB のまま、メモリの状態（保留・失敗の記録・段）を作り直しても続きから進む。
+#[test]
+fn a_restart_after_sync_off_judges_the_hold_again_and_fetches_what_was_waiting() {
+    let mut e = synced_library("sync-off-restart");
+    let restart = |e: &mut Env, on: bool| {
+        e.shared = Arc::new(DriveShared::with(
+            Endpoints::stub(&e.stub.base_url()),
+            FAST_RETRY,
+        ));
+        e.set_drive_sync(on);
+        crate::sync::default_stages_with(Arc::clone(&e.shared))
+    };
+    // 止める前に、一覧が空のための保留がある
+    e.listing(Vec::new());
+    let stages = restart(&mut e, true);
+    e.set_fetch_limit(0);
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_some());
+    e.set_fetch_limit(25);
+    let rows = e.rows();
+    let files = derivative_files(&e);
+    assert_eq!((rows.len(), files.len()), (3, 1));
+
+    // 停止中の再起動: 保留は判定し直されず、行も画像も残る
+    let stages = restart(&mut e, false);
+    let sent = e.stub.requests().len();
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_none());
+    assert_eq!(e.stub.requests().len(), sent);
+    assert_eq!((e.rows(), derivative_files(&e)), (rows, files));
+
+    // 再開した最初の周: 一覧はまだ空なので、消さずにまた保留し、取得待ちだった 2 枚の画像を作る
+    let stages = restart(&mut e, true);
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_some());
+    assert_eq!((e.rows().len(), derivative_files(&e).len()), (3, 3));
+}
+
 /// 進みを試験が決める時計（要求の 60 秒の間隔を、実時間で待たずに越える）。
 struct SteppedClock {
     base: std::time::Instant,

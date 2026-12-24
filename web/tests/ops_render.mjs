@@ -843,6 +843,7 @@ await test('保留の解除の 409 drive_sync_off は停止中と知らせ、確
   env.$('#o-hold-allow').click();
   await settle();
   assert.equal(env.toastText(), 'Drive の読み取りは停止中です');
+  assert.ok(!env.toastErr());
   assert.ok(!env.$('#o-hold-confirm'));
   assert.equal(env.gets().length, 2);
 });
