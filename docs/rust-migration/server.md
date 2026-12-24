@@ -1325,7 +1325,7 @@ G=$(mktemp -d); python3 tools/gen_acceptance_photos.py $G   # a01.jpg が合成�
 
 ### 14.12 T2.5・T2.7へ回したもの
 
-- **T2.5（実施済み。§15）**: `infer`段（位置の推定）。`index_drive`が`display`をNULLに戻す（md5の変更）ことと推定は独立で、`infer`は錨の選び方に`display`を使わない（錨になるのは`loc_source`が`exif`・`drive_meta`・`manual`で時刻が読める写真だけ）。`infer`が`display`をNULLにするのは、推定を取り消す行だけ（[inventory.md §2.3](inventory.md)）。
+- **T2.5（実施済み。§15）**: `infer`段（位置の推定）。`index_drive`が`display`をNULLに戻す（md5の変更）ことと推定は独立で、`infer`は錨の選び方に`display`を使わない（錨になるのは`loc_source`が`exif`・`drive_meta`・`manual`で時刻が読める写真だけ）。`infer`は`display`を書かない（推定を取り消しても残す。[§15.2](#152-infer)）。
 - **T2.7（実施済み。[p2-acceptance.md](p2-acceptance.md)。ただし§14.11の(1)〜(4)の本物のDriveでの確認は鍵待ち。本番で取り込みを有効にする前の関門）**: 本番コピーでの`--dry-run`（§14.11の(1)の鍵なし部分）と実サイクル、同じ写真を比較用PythonとRustへ入れた`photos`の列ごとの比較、棚卸しS2の実機確認、結果の`p2-acceptance.md`への記録。**§14.11の(2)・(3)が受入条件①の実機での確認**。
 - **P3（決定済み。T3.7。ユーザーの決定）**: md5の変更で手動の位置を上書きする挙動は直した。`loc_source='manual'`の行は`lat lon loc_source place elev`を更新しない（§0、§14.8、[inventory.md §2.3](inventory.md)）。
 
