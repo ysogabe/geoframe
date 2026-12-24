@@ -1885,9 +1885,10 @@ fn an_invalid_drive_sync_value_refuses_to_start() {
     let data = dir.0.as_path();
     production_shaped_db(data);
     let data_dir = data.to_str().unwrap();
+    // `sync` を先にする。値を受け付けてしまったとき、`serve` は終わらず試験が止まるため
     for args in [
-        &["serve", "--listen", "127.0.0.1:0", "--data-dir", data_dir][..],
-        &["sync", "--dry-run", "--data-dir", data_dir],
+        &["sync", "--dry-run", "--data-dir", data_dir][..],
+        &["serve", "--listen", "127.0.0.1:0", "--data-dir", data_dir],
     ] {
         let out = run(args, &[("GEOFRAME_DRIVE_SYNC", "off-secret")]);
         let stderr = text(&out.stderr);

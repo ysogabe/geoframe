@@ -710,6 +710,11 @@ fn a_real_serve_with_drive_sync_off_keeps_showing_the_photos_drive_brought_in() 
     let (status, thumb) = get_bytes(server.port, &thumb_url);
     assert_eq!(status, 200, "{thumb_url}");
     assert!(thumb.starts_with(&[0xff, 0xd8]), "JPEG ではない");
+    // ライブラリの語の検索でも返る
+    let (status, _, body) =
+        http(server.port, "GET", "/api/admin/photos?q=turned", None).expect("語の検索の GET");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("turned.jpg"), "{body}");
     assert!(!server.log().contains("認証エラー"), "{}", server.log());
 }
 
