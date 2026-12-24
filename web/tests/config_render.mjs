@@ -2,7 +2,7 @@
 // 設定ファイルの表・3 つのパネル・AI の用途の表・凡例・失敗・古い応答の破棄 — を、fakedom.mjs の DOM の代用品と
 // fetch の代用品で動かして確かめる。
 // 使い方: node web/tests/config_render.mjs <admin.js のパス> <photos.js のパス> <config.js のパス>
-// 合成の応答（crates/geoframe/tests/admin_config_api.rs と同じ形・33 項目）だけで、ネットワークには出ない。
+// 合成の応答（crates/geoframe/tests/admin_config_api.rs と同じ形・34 項目）だけで、ネットワークには出ない。
 // 値は合成のみ（example.test・/srv/example/...・mark-…）。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,10 +21,10 @@ const settle = async () => { for(let i = 0; i < 10; i++) await new Promise(r => 
 const respond = (status, body) =>
   Promise.resolve({ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body)});
 
-// ---- 合成の応答（EnvItem::ALL の 33 項目。順序も同じ） ----
+// ---- 合成の応答（EnvItem::ALL の 34 項目。順序も同じ） ----
 const ALL_KEYS = [
   'GEOFRAME_DATA_DIR', 'GEOFRAME_HOST', 'GEOFRAME_PORT', 'GEOFRAME_ALLOWED_HOSTS', 'GEOFRAME_LOG',
-  'GEOFRAME_INGEST', 'GEOFRAME_DRIVE_POLL_MIN', 'GEOFRAME_PHOTOS_DIR', 'GEOFRAME_FETCH_PER_CYCLE',
+  'GEOFRAME_INGEST', 'GEOFRAME_DRIVE_POLL_MIN', 'GEOFRAME_DRIVE_SYNC', 'GEOFRAME_PHOTOS_DIR', 'GEOFRAME_FETCH_PER_CYCLE',
   'GEOFRAME_QUALITY_PER_CYCLE', 'GEOFRAME_DRIVE_KEY', 'GEOFRAME_DRIVE_FOLDER',
   'GEOFRAME_INFER_MIN', 'GEOFRAME_INFER_OFFSET_MIN', 'GEOFRAME_TILE_UA', 'GEOFRAME_TILE_CACHE_MAX_MB',
   'GEOFRAME_TILE_FETCH_PER_MIN', 'GEOFRAME_AI_CONFIG', 'GEOFRAME_AI_ENABLED', 'GEOFRAME_AI_POLL_S',
@@ -33,11 +33,12 @@ const ALL_KEYS = [
   'GEOFRAME_LOC_SUGGEST_GEMINI_PER_CYCLE', 'GEOFRAME_EMBED_BACKEND', 'GEOFRAME_AI_TIME_WINDOW_MIN',
   'GEOFRAME_AI_SIMILARITY', 'GEOFRAME_AI_SHORTLIST_MAX', 'GEOFRAME_AI_VISUAL_SIMILARITY', 'GEOFRAME_RANK_MODEL',
 ];
-assert.equal(ALL_KEYS.length, 33);
+assert.equal(ALL_KEYS.length, 34);
 const VALUES = {
   GEOFRAME_DATA_DIR: '/srv/example/geoframe', GEOFRAME_HOST: '0.0.0.0', GEOFRAME_PORT: '8080',
   GEOFRAME_ALLOWED_HOSTS: 'localhost, mark-host.example.test', GEOFRAME_LOG: 'info',
-  GEOFRAME_INGEST: '1', GEOFRAME_DRIVE_POLL_MIN: '10', GEOFRAME_PHOTOS_DIR: 'photos',
+  GEOFRAME_INGEST: '1', GEOFRAME_DRIVE_POLL_MIN: '10', GEOFRAME_DRIVE_SYNC: '1',
+  GEOFRAME_PHOTOS_DIR: 'photos',
   GEOFRAME_FETCH_PER_CYCLE: '25', GEOFRAME_QUALITY_PER_CYCLE: '25',
   GEOFRAME_DRIVE_KEY: '/srv/example/mark-drive-key.json', GEOFRAME_DRIVE_FOLDER: 'mark-folder',
   GEOFRAME_INFER_MIN: '15', GEOFRAME_INFER_OFFSET_MIN: '-3',
@@ -132,14 +133,14 @@ const rowOf = (env, key) => {
 let n = 0;
 async function test(name, fn){ await fn(); n++; console.log('ok - ' + name); }
 
-await test('合成の応答は EnvItem::ALL の 33 項目で、config.js の CONFIG_ITEMS と過不足なく一致する', () => {
+await test('合成の応答は EnvItem::ALL の 34 項目で、config.js の CONFIG_ITEMS と過不足なく一致する', () => {
   const ctx = vm.createContext({document: buildAdminDom(), console});
   loadScripts(ctx);
   const keys = vm.runInContext('CONFIG_ITEMS.map(m => m.key)', ctx);
   assert.equal(new Set(keys).size, keys.length, 'CONFIG_ITEMS の key は重複しない');
   assert.deepEqual([...keys].sort(), [...ALL_KEYS].sort());
-  assert.equal(configBody().items.length, 33);
-  assert.equal(new Set(ALL_KEYS).size, 33);
+  assert.equal(configBody().items.length, 34);
+  assert.equal(new Set(ALL_KEYS).size, 34);
 });
 
 await test('admin.html と fakedom の骨格（id・タブ・読み込み順）が一致している', () => {
@@ -217,7 +218,7 @@ await test('(b) 案内文は読み取り専用と、画面を共有しないこ�
   assert.deepEqual(legend.map(b => b.className), ['src arg', 'src env', 'src default', 'src ai_config']);
 });
 
-await test('(c) items の 33 項目すべての key と value が画面に出る。null は（未設定）', async () => {
+await test('(c) items の 34 項目すべての key と value が画面に出る。null は（未設定）', async () => {
   const env = makeEnv();
   await env.boot(); await env.openConfig();
   const body = text(env);
@@ -231,8 +232,8 @@ await test('(c) items の 33 項目すべての key と value が画面に出る
   }
   assert.ok(!body.includes('GEOFRAME_BLOG'), '廃止した旅行ブログの項目は出さない');
   assert.ok(!rowOf(env, 'GEOFRAME_DATA_DIR').textContent.includes('（未設定）'));
-  // 分類: ingest 11・geo 5・ai 14（ファイルの 3 項目は専用の表）。表は 1 項目 1 行
-  assert.equal(rows(env, '#c-ingest').length, 11);
+  // 分類: ingest 12・geo 5・ai 14（ファイルの 3 項目は専用の表）。表は 1 項目 1 行
+  assert.equal(rows(env, '#c-ingest').length, 12);
   assert.equal(rows(env, '#c-geo').length, 5);
   assert.equal(rows(env, '#c-ai').length, 14);
   assert.equal(rows(env, '#c-files').length, 3);
@@ -263,7 +264,7 @@ await test('(c2) 表に無い key は「その他」に出し、API に無い ke
   assert.ok(!tableKeys.includes('GEOFRAME_LOG') && !tableKeys.includes('GEOFRAME_AI_VISUAL_SIMILARITY'),
     'API に無い key は表に行を作らない');
   assert.ok(env.$('#c-runtime').textContent.includes('--'), 'RUNTIME のログは値が無ければ --');
-  assert.equal(rows(env, '#c-ingest').length, 10);
+  assert.equal(rows(env, '#c-ingest').length, 11);
   assert.equal(rows(env, '#c-ai').length, 13);
 });
 

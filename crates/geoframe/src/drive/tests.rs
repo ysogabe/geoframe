@@ -3374,7 +3374,7 @@ fn derivative_names(e: &Env) -> Vec<String> {
     names
 }
 
-/// 回した写真が取り直されるとき（`display` が NULL に戻った: 推定の取り消し・同じ原本の再取得）、
+/// 回した写真が取り直されるとき（`display` が NULL に戻った: 同じ原本の再取得）、
 /// `fetch_derivatives` は行の `rotation` を当て、回転の API と同じ名前・同じ向きになる。
 #[test]
 fn a_rotated_photo_is_fetched_again_with_the_same_name_and_orientation() {
@@ -3424,6 +3424,31 @@ fn a_rotated_photo_is_fetched_again_with_the_same_name_and_orientation() {
         ((80, 40), vec!["red", "green", "blue", "yellow"])
     );
     assert_eq!(derivative_names(&e), ["j1.jpg"]);
+}
+
+/// 推定の取り消しは `display` と `rotation` を残すので、取得は取り直さない（Drive を止めても表示が残る）。
+#[test]
+fn a_cancelled_inference_keeps_the_derivative_and_is_not_fetched_again() {
+    let e = env("drive-fetch-after-cancel");
+    e.listing(vec![jpeg("j1", "a.jpg", "m1")]);
+    e.stub.set_media("j1", crate::rotate::tests::jpeg(80, 40));
+    e.index();
+    e.done(&e.fetch_stage());
+    rotate_api(&e, id_of(&e, "j1"), 90).unwrap();
+    // 錨の無い推定済みの行にする（錨が消えた状態）
+    e.sql("UPDATE photos SET lat=35.0, lon=139.0, loc_source='inferred' WHERE drive_id='j1'");
+    assert_eq!(get(&e.done(&crate::geo::Infer), "cancelled"), 1);
+
+    let media = e.stub.media_requests().len();
+    assert_eq!(get(&e.done(&e.fetch_stage()), "fetched"), 0);
+    assert_eq!(e.stub.media_requests().len(), media);
+    let row = row_of(&e, "j1").unwrap();
+    assert_eq!(
+        text(&row, "display").as_deref(),
+        Some("derivatives/j1.r90.jpg")
+    );
+    assert_eq!(int(&row, "rotation"), 90);
+    assert_eq!(derivative_names(&e), ["j1.r90.jpg"]);
 }
 
 /// 回転の途中（新しいファイルを書いたあと・DB を更新する前）に、同期サイクルが同じ写真の `display` を
@@ -4132,4 +4157,325 @@ fn properties_fallback_photo_reaches_feed_after_fetch_and_enrich() {
     assert!(feed[1].inferred);
     assert_eq!(feed[1].lat, 35.681236);
     assert_eq!(feed[1].lon, 139.767125);
+}
+
+// ---------------------------------------------------------------------------
+// GEOFRAME_DRIVE_SYNC=0（docs/photo-direct-upload の AC8）
+
+impl Env {
+    fn set_drive_sync(&mut self, on: bool) {
+        let mut config = (*self.config).clone();
+        config.drive_sync = on;
+        self.config = Arc::new(config);
+    }
+
+    /// 1 サイクル分の段の列を、実行か dry-run（実 DB の写し）で回す。
+    fn cycle(&self, stages: &[Box<dyn Stage>], mode: Mode) -> crate::sync::CycleReport {
+        let read = self.read_for(mode);
+        let http = crate::net::agent();
+        let stop = StopFlag::new();
+        let ctx = StageCtx {
+            mode,
+            config: &self.config,
+            read: &read,
+            writer: (mode == Mode::Apply).then_some(&self.writer),
+            cache: &self.cache,
+            http: &http,
+            stop: &stop,
+        };
+        crate::sync::run_cycle(stages, &ctx)
+    }
+}
+
+/// 段の列の中の Drive の段（`index_drive`・`fetch_derivatives`）の結果。
+fn drive_results(report: &crate::sync::CycleReport) -> Vec<(&'static str, &StageResult)> {
+    report
+        .stages
+        .iter()
+        .filter(|s| matches!(s.name, "index_drive" | "fetch_derivatives"))
+        .map(|s| (s.name, &s.result))
+        .collect()
+}
+
+/// Drive から 3 枚を索引し、1 枚だけ表示用の画像を作った状態（残り 2 枚は取得待ち）。位置と地名は入れておく
+/// （`enrich` が地理院に問い合わせないように）。
+fn synced_library(tag: &str) -> Env {
+    let mut e = env(tag);
+    // `regions` 段の表（本番では取り込みの起動が作る）。段の列をそのまま回すので要る
+    e.writer.call(crate::regions::ensure_tables).unwrap();
+    let items: Vec<Value> = ["a", "b", "c"]
+        .into_iter()
+        .map(|id| {
+            e.stub.set_media(id, fixture_jpeg("typical"));
+            jpeg(id, &format!("{id}.jpg"), &format!("md5-{id}"))
+        })
+        .collect();
+    e.listing(items);
+    e.index();
+    e.sql("UPDATE photos SET lat=48.0, lon=2.0, loc_source='manual', place='p', elev=1.0");
+    e.set_fetch_limit(1);
+    assert_eq!(get(&e.done(&e.fetch_stage()), "fetched"), 1);
+    e.set_fetch_limit(25);
+    e
+}
+
+#[test]
+fn sync_off_skips_both_stages_before_looking_at_the_key() {
+    let e = env_with("sync-off-key", &[("GEOFRAME_DRIVE_SYNC", "0")]);
+    let check = |case: &str| {
+        assert_eq!(
+            e.run(&e.index_stage()),
+            StageResult::Skipped(index::SYNC_OFF),
+            "{case}"
+        );
+        assert_eq!(
+            e.run(&e.fetch_stage()),
+            StageResult::Skipped(index::SYNC_OFF),
+            "{case}"
+        );
+    };
+    check("有効な鍵");
+    fs::write(&e.key, "not a key").unwrap();
+    check("壊れた鍵");
+    fs::remove_file(&e.key).unwrap();
+    check("鍵なし");
+    assert!(e.stub.requests().is_empty());
+    assert_ne!(index::SYNC_OFF, index::NO_KEY);
+}
+
+#[test]
+fn sync_off_sends_nothing_and_changes_nothing_through_every_stage_list() {
+    let mut e = synced_library("sync-off-cycle");
+    let held = HeldIds::new(vec![id_of(&e, "a"), id_of(&e, "b")]);
+    e.shared.mass_delete_board().record_with_ids(
+        Some((2, HoldReason::Ratio, 3)),
+        held.clone(),
+        "2030-01-01 00:00:00",
+    );
+    let board = e.shared.mass_delete_board().current();
+    let rows = e.rows();
+    assert_eq!(rows.len(), 3);
+    let files = derivative_files(&e);
+    assert_eq!(files.len(), 1);
+    e.set_drive_sync(false);
+    let sent = e.stub.requests().len();
+    // Drive の一覧が空・一部だけ・全部のどれでも、同じく何もしない
+    let listings = [
+        Vec::new(),
+        vec![jpeg("a", "a.jpg", "md5-a-changed")],
+        vec![jpeg("d", "d.jpg", "md5-d")],
+    ];
+    for items in listings {
+        e.listing(items);
+        let lists: [(&str, Vec<Box<dyn Stage>>); 3] = [
+            (
+                "定期・手動",
+                crate::sync::default_stages_with(Arc::clone(&e.shared)),
+            ),
+            (
+                "保留の解除",
+                crate::sync::index_drive_stage_only(Arc::clone(&e.shared), held.clone()),
+            ),
+            (
+                "--allow-mass-delete",
+                crate::sync::allowing_mass_delete_stages_with(Arc::clone(&e.shared)),
+            ),
+        ];
+        for (name, stages) in &lists {
+            for mode in [Mode::Apply, Mode::DryRun] {
+                let report = e.cycle(stages, mode);
+                let results = drive_results(&report);
+                assert!(!results.is_empty(), "{name}");
+                for (stage, result) in results {
+                    assert_eq!(
+                        *result,
+                        StageResult::Skipped(index::SYNC_OFF),
+                        "{name} {mode:?} {stage}"
+                    );
+                }
+                assert_eq!(report.failed(), 0, "{name} {mode:?} {:?}", report.stages);
+                assert_eq!(e.stub.requests().len(), sent, "{name} {mode:?}");
+                assert_eq!(e.rows(), rows, "{name} {mode:?}");
+                assert_eq!(derivative_files(&e), files, "{name} {mode:?}");
+                assert_eq!(
+                    e.shared.mass_delete_board().current(),
+                    board,
+                    "{name} {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn turning_sync_back_on_resumes_reading() {
+    let mut e = synced_library("sync-off-resume");
+    e.set_drive_sync(false);
+    e.stub.set_media("d", fixture_jpeg("typical"));
+    e.listing(vec![
+        jpeg("a", "a.jpg", "md5-a"),
+        jpeg("b", "b.jpg", "md5-b"),
+        jpeg("c", "c.jpg", "md5-c"),
+        jpeg("d", "d.jpg", "md5-d"),
+    ]);
+    let stages = crate::sync::default_stages_with(Arc::clone(&e.shared));
+    let sent = e.stub.requests().len();
+    e.cycle(&stages, Mode::Apply);
+    assert_eq!(e.stub.requests().len(), sent);
+    assert_eq!(e.rows().len(), 3);
+
+    e.set_drive_sync(true);
+    let report = e.cycle(&stages, Mode::Apply);
+    for (stage, result) in drive_results(&report) {
+        assert!(
+            matches!(result, StageResult::Done(_)),
+            "{stage}: {result:?}"
+        );
+    }
+    assert!(e.stub.requests().len() > sent);
+    assert_eq!(e.rows().len(), 4);
+    assert_eq!(derivative_files(&e).len(), 4);
+}
+
+/// 設定は再起動で変わる。同じ DB のまま、メモリの状態（保留・失敗の記録・段）を作り直しても続きから進む。
+#[test]
+fn a_restart_after_sync_off_judges_the_hold_again_and_fetches_what_was_waiting() {
+    let mut e = synced_library("sync-off-restart");
+    let restart = |e: &mut Env, on: bool| {
+        e.shared = Arc::new(DriveShared::with(
+            Endpoints::stub(&e.stub.base_url()),
+            FAST_RETRY,
+        ));
+        e.set_drive_sync(on);
+        crate::sync::default_stages_with(Arc::clone(&e.shared))
+    };
+    // 止める前に、一覧が空のための保留がある
+    e.listing(Vec::new());
+    let stages = restart(&mut e, true);
+    e.set_fetch_limit(0);
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_some());
+    e.set_fetch_limit(25);
+    let rows = e.rows();
+    let files = derivative_files(&e);
+    assert_eq!((rows.len(), files.len()), (3, 1));
+
+    // 停止中の再起動: 保留は判定し直されず、行も画像も残る
+    let stages = restart(&mut e, false);
+    let sent = e.stub.requests().len();
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_none());
+    assert_eq!(e.stub.requests().len(), sent);
+    assert_eq!((e.rows(), derivative_files(&e)), (rows, files));
+
+    // 再開した最初の周: 一覧はまだ空なので、消さずにまた保留し、取得待ちだった 2 枚の画像を作る
+    let stages = restart(&mut e, true);
+    e.cycle(&stages, Mode::Apply);
+    assert!(e.shared.mass_delete_board().current().is_some());
+    assert_eq!((e.rows().len(), derivative_files(&e).len()), (3, 3));
+}
+
+/// 進みを試験が決める時計（要求の 60 秒の間隔を、実時間で待たずに越える）。
+struct SteppedClock {
+    base: std::time::Instant,
+    elapsed: std::sync::Mutex<Duration>,
+}
+
+impl crate::ops::Clock for SteppedClock {
+    fn now(&self) -> std::time::Instant {
+        self.base + *self.elapsed.lock().unwrap()
+    }
+
+    fn timestamp(&self, after: Duration) -> String {
+        format!("t+{}", (*self.elapsed.lock().unwrap() + after).as_secs())
+    }
+}
+
+#[test]
+fn sync_off_sends_nothing_from_the_worker_cycle_manual_sync_or_release() {
+    use crate::ops::{Board, OpKind, Outcome};
+    let mut e = synced_library("sync-off-worker");
+    let held = HeldIds::new(vec![id_of(&e, "a")]);
+    let mass_delete = e.shared.mass_delete_board();
+    mass_delete.record_with_ids(
+        Some((1, HoldReason::Ratio, 3)),
+        held.clone(),
+        "2030-01-01 00:00:00",
+    );
+    let hold = mass_delete.current().unwrap();
+    let rows = e.rows();
+    e.set_drive_sync(false);
+    e.listing(Vec::new());
+    let sent = e.stub.requests().len();
+
+    let clock = Arc::new(SteppedClock {
+        base: std::time::Instant::now(),
+        elapsed: Default::default(),
+    });
+    let stop = StopFlag::new();
+    let board = Arc::new(Board::new(stop.clone(), clock.clone()));
+    let handle = crate::sync::spawn_worker(
+        Arc::clone(&e.config),
+        e.writer.clone(),
+        Arc::new(Cache::load(e.root())),
+        crate::sync::default_stages_with(Arc::clone(&e.shared)),
+        stop.clone(),
+        Duration::from_secs(3600),
+        crate::ingest::LockHold::for_test(e.root()),
+        Arc::clone(&board),
+        Arc::clone(&e.shared),
+    );
+    let wait_for = |what: &str, cond: &dyn Fn(&crate::ops::Snapshot) -> bool| {
+        for _ in 0..1000 {
+            if cond(&board.snapshot()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("待っても成り立たない: {what}");
+    };
+    wait_for("定期の周", &|s| s.last_cycle.is_some());
+    *clock.elapsed.lock().unwrap() += Duration::from_secs(61);
+    board.enqueue(OpKind::Sync, None, None).unwrap();
+    wait_for("手動の同期", &|s| {
+        s.history.len() == 1 && s.running.is_none()
+    });
+    *clock.elapsed.lock().unwrap() += Duration::from_secs(61);
+    // API は 409 で断るが、掲示板に入ってしまった場合でも段の入口で止まる
+    board
+        .enqueue(
+            OpKind::DriveRelease,
+            Some(crate::ops::token_of(&hold)),
+            Some(held),
+        )
+        .unwrap();
+    wait_for("保留の解除", &|s| {
+        s.history.len() == 2 && s.running.is_none()
+    });
+    stop.stop();
+    handle.join().unwrap();
+
+    let snapshot = board.snapshot();
+    assert_eq!(snapshot.history[1].outcome, Outcome::Done, "手動の同期");
+    assert_eq!(snapshot.history[0].outcome, Outcome::Skipped, "保留の解除");
+    let records = [
+        snapshot.last_cycle.clone().unwrap(),
+        snapshot.history[1].clone(),
+        snapshot.history[0].clone(),
+    ];
+    for record in records {
+        let skipped: Vec<_> = record
+            .stages
+            .iter()
+            .filter(|s| matches!(s.name, "index_drive" | "fetch_derivatives"))
+            .collect();
+        assert!(!skipped.is_empty(), "{:?}", record.kind);
+        for stage in skipped {
+            assert_eq!(stage.result, "skipped", "{:?} {}", record.kind, stage.name);
+            assert_eq!(stage.reason, Some(index::SYNC_OFF), "{:?}", record.kind);
+        }
+    }
+    assert_eq!(e.stub.requests().len(), sent);
+    assert_eq!(e.rows(), rows);
+    assert_eq!(mass_delete.current(), Some(hold));
 }

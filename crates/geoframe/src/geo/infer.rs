@@ -14,14 +14,17 @@
 //! - **同順位**（差が同じ錨が複数）は、**`id` が小さい方**（現行は `ORDER BY` 無しの全件走査で、`min` が最初の
 //!   最小を返す。実際は `rowid` 順）。順序を `ORDER BY id` に固定する。
 //! - **取り消し**: 錨が消えた・窓から外れた・時刻が読めなくなった対象で `lat` が入っているものは、
-//!   `lat lon loc_source inferred_from infer_dt_s display` を NULL にする（`display` を NULL にするので、Drive の写真は
-//!   `fetch_derivatives` が取り直す）。**derivative のファイルは消さない**。
+//!   `lat lon loc_source inferred_from infer_dt_s` を NULL にする。`display`（表示用の画像への参照）は残す
+//!   （下の「現行との違い」）。**derivative のファイルは消さない**。
 //! - **地名の列（`place elev muni_cd pref city`）には触らない**（現行と同じ）。錨が別の写真に変わって位置が動いても、
 //!   取り消して別の場所に推定し直しても、`place` は古いまま残る。位置が動いたときに地名を直すかは、T3.7 の
 //!   決定（手動の位置を原本の更新で失わない）の範囲外で、今のまま（server.md §15.2 の 5）。
 //!
 //! # 現行との違い
 //!
+//! - 取り消しで `display` を消さない（現行は NULL にして、Drive から取り直させる）。Drive の読み取りを止めると
+//!   取り直せず、登録済みの写真の表示が消えたままになる。配信用の一覧（[`crate::photos::FEED_BASE_WHERE`]）は
+//!   位置のある写真だけを出すので、`display` を残しても位置の無い写真は配信されない。
 //! - 値が変わらない行には書かない（現行は毎サイクル全対象に同じ値を `UPDATE` する）。最終の行は同じ。
 //!   `--dry-run` の件数（`updated`・`cancelled`）が「ほぼ 0」と読めるのは、これがあるため。
 //! - 書き込みは 1 つのトランザクション。`UPDATE` は `loc_source IS NULL OR 'inferred'` のままの行にだけ効く
@@ -238,7 +241,7 @@ pub(super) fn write_plan(
         )?;
         let mut clear = tx.prepare(
             "UPDATE photos SET lat=NULL, lon=NULL, loc_source=NULL, inferred_from=NULL,
-             infer_dt_s=NULL, display=NULL
+             infer_dt_s=NULL
              WHERE id=?1 AND (loc_source IS NULL OR loc_source='inferred')",
         )?;
         for (i, op) in ops.iter().enumerate() {

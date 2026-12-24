@@ -6,6 +6,8 @@
    失敗の理由・停止・待ちは持たず、GET /api/admin/status を、運用タブを開いたときと AI の操作のあとに 1 回ずつ併読して出す
    （3 秒ごとには読まない）。操作は POST /api/admin/ops/sync・quality-scan・drive-release・ai-retry・ai-release-pause
    （docs/admin-ops/design.md）。AI の 2 操作はサーバーで同じ排他なので、画面でもどちらかが送信中なら両方押せない。
+   drive_sync が false（GEOFRAME_DRIVE_SYNC=0）のときは「Drive の読み取りは停止中」を出し、保留の解除は出さず、飛ばされた
+   Drive の 2 段は注意の色にしない。項目が無い（古いサーバー）ときは何も変えない。
    大量削除の保留の解除は 2 段階（「解除する…」→ 確認の段 →「N 件の削除を許可」）。確認の段は開いた時点の token・件数を固定して持ち、
    読み直しで保留の token が変わる・保留が消えたら閉じる（見ている最中に承認の対象が入れ替わらない）。
    admin.js の AI_REASON・AI_PAUSE_REASON・AI_WAIT_REASON・AI_WAIT_SCOPE・fmtUtc も使う。
@@ -42,6 +44,7 @@ const OPS_ERROR = {
   hold_changed: '保留が変わったので読み直しました',
   no_hold: '保留が変わったので読み直しました',
   not_releasable: 'この保留は画面から解除できません',
+  drive_sync_off: 'Drive の読み取りは停止中です',
   bad_params: '要求の形が正しくありません',
   'HTTP 503': '取り込みが無効か停止中です'
 };
@@ -71,6 +74,18 @@ function opsBusy(kind){
   return !!w && ((w.running && w.running.kind === kind) || (w.queued && w.queued.kind === kind));
 }
 function opsIngest(){ return !!os.snap && os.snap.ingest === true; }
+/* 設定で Drive の読み取りを止めているか。false のときだけ（項目の無い古いサーバーは今までどおり） */
+function opsDriveOff(){ return !!os.snap && os.snap.drive_sync === false; }
+/* 画面で扱う保留。取り込みが無効・Drive の読み取りを止めているときは無いものとする（解除の操作を出さない） */
+function opsHold(){ return opsIngest() && !opsDriveOff() && os.snap.hold ? os.snap.hold : null; }
+const OPS_DRIVE_STAGES = ['index_drive', 'fetch_derivatives'];
+/* 段の結果の色。設定で止めている Drive の段の省略は、注意の色にしない */
+function opsStageCls(s){
+  if(s.result === 'done') return 'good';
+  if(s.result === 'failed' || s.result === 'panicked') return 'bad';
+  if(s.result === 'skipped' && opsDriveOff() && OPS_DRIVE_STAGES.indexOf(s.name) >= 0) return '';
+  return 'warn';
+}
 /* AI の 2 操作は同じ排他: どちらかが送信中なら両方押せない */
 function opsAiBusy(){ return os.sending.has('ai_retry') || os.sending.has('ai_release_pause'); }
 const OPS_AI_KINDS = ['ai_retry', 'ai_release_pause'];
@@ -108,8 +123,7 @@ function opsStageTable(stages){
     tr.dataset.stage = s.name;
     tr.appendChild(el('td', 'k', s.name));
     const res = el('td', 'v');
-    res.appendChild(el('span', 'st ' + (s.result === 'done' ? 'good' : (s.result === 'failed' || s.result === 'panicked' ? 'bad' : 'warn')),
-      OPS_STAGE_RESULT[s.result] || s.result));
+    res.appendChild(el('span', 'st ' + opsStageCls(s), OPS_STAGE_RESULT[s.result] || s.result));
     tr.appendChild(res);
     tr.appendChild(el('td', 'd', s.reason || ''));
     tr.appendChild(el('td', 'm', opsFormatCounts(s.counts)));
@@ -162,6 +176,7 @@ function renderOpsActions(){
   const ingest = opsIngest();
   const loaded = !!os.snap;
   $('#o-readonly').classList.toggle('hidden', !(loaded && !ingest));
+  $('#o-drive-off').classList.toggle('hidden', !opsDriveOff());
   $('#o-actions').classList.toggle('hidden', !ingest);
   $('#o-sync').disabled = !ingest || opsBusy('sync');
   $('#o-quality').disabled = !ingest || opsBusy('quality_scan');
@@ -293,7 +308,7 @@ function closeOpsConfirm(){
   renderOps();
 }
 function renderOpsHold(){
-  const hold = opsIngest() && os.snap.hold ? os.snap.hold : null;
+  const hold = opsHold();
   $('#o-hold-panel').classList.toggle('hidden', !hold);
   if(!hold){
     opsRebuild('hold', $('#o-hold'), null, () => {});
@@ -358,7 +373,7 @@ function renderOpsCycle(){
   const snap = os.snap;
   const node = $('#o-cycle');
   const poll = snap && snap.poll_minutes ? snap.poll_minutes : null;
-  opsRebuild('cycle', node, {ingest: opsIngest(), loaded: !!snap, w, poll}, box => {
+  opsRebuild('cycle', node, {ingest: opsIngest(), driveOff: opsDriveOff(), loaded: !!snap, w, poll}, box => {
     if(!snap){ box.appendChild(opsLine('dim', '読み込み中…')); return; }
     if(!opsIngest()) return;
     const state = el('div', 'op-state');
@@ -384,7 +399,7 @@ function renderOpsCycle(){
 function renderOpsHistory(){
   /* サーバーの順（完了の新しい順）のまま描く。番号は受け付けた順なので、並びと一致しないことがある */
   const history = opsIngest() && Array.isArray(os.snap.history) ? os.snap.history.slice() : [];
-  opsRebuild('history', $('#o-history'), {loaded: !!os.snap, history}, box => {
+  opsRebuild('history', $('#o-history'), {loaded: !!os.snap, driveOff: opsDriveOff(), history}, box => {
     if(!os.snap){ box.appendChild(opsLine('dim', '読み込み中…')); return; }
     if(!history.length){ box.appendChild(opsLine('dim', 'まだ操作の履歴はありません（再起動で消えます）')); return; }
     history.forEach(rec => box.appendChild(opsRecord(rec)));
@@ -406,7 +421,7 @@ function renderOps(){
 /* 読み直しで確認の段が古くなっていたら（保留が無い・token が違う）閉じて知らせる */
 function reconcileOpsConfirm(){
   if(!os.confirming) return;
-  const hold = opsIngest() && os.snap.hold ? os.snap.hold : null;
+  const hold = opsHold();
   if(hold && hold.token === os.confirming.token) return;
   os.confirming = null;
   toast('保留が変わったので確認を閉じました。件数を確かめ直してください', true);
@@ -460,9 +475,9 @@ function postOps(kind, path, body, okText, opts = {}){
     closeConfirm = kind === 'drive_release';                 // 許可を出した: 確認の段は閉じる
   }, e => {
     const msg = e && e.message ? e.message : '';
-    toast(opsErrorText(e, opts.errors), true);
+    toast(opsErrorText(e, opts.errors), msg !== 'drive_sync_off');   // 設定で止めているだけなので、エラーの色にしない
     /* 保留が変わった・無い・解除できない: 確認の段は閉じて読み直す（busy・too_soon は開いたまま、待ってやり直せる） */
-    closeConfirm = msg === 'hold_changed' || msg === 'no_hold' || msg === 'not_releasable';
+    closeConfirm = msg === 'hold_changed' || msg === 'no_hold' || msg === 'not_releasable' || msg === 'drive_sync_off';
   }).then(() => {
     if(closeConfirm) os.confirming = null;
     return Promise.all([loadOps(), opts.refreshStatus ? loadOpsStatus() : null]);

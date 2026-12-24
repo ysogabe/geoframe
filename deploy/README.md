@@ -310,7 +310,11 @@ Rust版の戻しは2段あります。
   残るので、確実な記録は更新時に控えたSHAです。GitHub側でforce-pushやsquash mergeが行われて
   `origin/main`の履歴から消えたコミットも、ローカルにオブジェクトが残っていれば戻せます。
 
+`GEOFRAME_DRIVE_SYNC=0`で Drive の読み取りを止めている機体では、前の版へ戻す前に[§7.4](#74-drive-の読み取りを止める戻す)の設定をしてください。
+
 Python版へ戻す手順は、[`cutover.md` §8・§13.2](../docs/rust-migration/cutover.md)にあります。
+Drive の読み取りを止めているあいだは、Python版へ戻さないでください。Python版は`/etc/default/geoframe-rs`を読まず、起動するとすぐに Drive を読み、
+推定の取り消しで表示用の画像への参照も消します。戻す先は、§7.4 の設定をした前の Rust 版（読み取り専用）に限ります。
 
 ## 7. Rust 版の unit と配布の道具
 
@@ -359,7 +363,7 @@ Python版へ戻す手順は、[`cutover.md` §8・§13.2](../docs/rust-migration
   WAL の DB は読み取りでも同じディレクトリに`-shm`/`-wal`を作るので、ディレクトリ自体は書き込み可のまま。
 - 地図タイル（`/tiles/`）と地名検索（`/api/admin/geocode`）は外向きに通信する。OSM のタイルは`GEOFRAME_TILE_UA`（連絡先入り。未設定なら既定値）、地名検索（地理院・Nominatim）も同じ`GEOFRAME_TILE_UA`を User-Agent に送る（Python は地名検索に固定の`GeoFrame/0.2`）。地理院・OSM のタイル・Nominatim の実通信は、検証環境で確認済み（P3。OSM と Nominatim は連絡先入りの`GEOFRAME_TILE_UA`を足した2026-10-25。[plan.md](../docs/rust-migration/plan.md)・[drive-acceptance.md](../docs/rust-migration/drive-acceptance.md) §6）。タイルのキャッシュ（`tile_cache/`）は`GEOFRAME_INGEST=0`でも書く（`catalog.db`ではなく`DATA_DIR`の下）。
 - `catalog.db`を別の inode に置き換えたら（バックアップからの復元など）再起動する。
-- 取り込みを 1 回だけ手で動かす: `geoframe sync`（`GEOFRAME_INGEST=1`が要る）。**`serve`が動いているあいだは、管理画面の運用タブの「同期をいま回す」「品質解析の一括」から同じことができる**ので、CLI は`serve`が動いていないときに使う。**書かずに計画だけ**見るなら`geoframe sync --dry-run`（行・写真・キャッシュ・ロックを変えず、件数だけを出す。ただし SQLite が読み取りでも作る`catalog.db-wal`・`-shm`はできうる。ガードを通さないのは書かないからで、本番機で実行してよいという意味ではない: 向けるのは検証環境の本番コピー（そのバックアップのコピー）だけで、本番の`catalog.db`には向けない。docs/rust-migration/plan.md §2）。**Drive の鍵（`GEOFRAME_DRIVE_KEY`）がある機体では、`--dry-run`も Drive の一覧を読みに接続する**（原本のダウンロードも書き込みもしない。鍵が無ければ通信しない）。通信を避けたいときは、**存在しない鍵ファイルの絶対パスを`GEOFRAME_DRIVE_KEY`に明示する**（例: `GEOFRAME_DRIVE_KEY=/nonexistent/drive_key.json geoframe sync --dry-run`）。`--data-dir`を変えても鍵の設定は変わらず、`GEOFRAME_DRIVE_KEY`を空文字にしても既定の`drive_key.json`（カレントディレクトリ基準）に戻るので、どちらも通信を避けられない。Driveの一覧が空、または消す行が多すぎる（50件超かつDriveの行の20%超）ときは、削除を保留して件数だけ警告する。意図した削除は、通常は管理画面の運用タブから解除し、`serve`が動いていないときは`geoframe sync --allow-mass-delete`の1回で外す（`--dry-run`と併せて件数を見られる。`serve`の定期実行では外れない。下の「Drive の大量削除の保留」）。位置の推定（`infer`）と地名（`enrich`）の段は、`--dry-run`でも書かず、**`enrich`は地理院に問い合わせない**（件数だけ。`infer`は推定・取り消しの件数、`enrich`は国外・キャッシュで済む・問い合わせるはずの件数）。取り込み済みの本番コピーでは、`infer`の`inferred`・`updated`・`cancelled`と`enrich`の`candidates`がほぼ0になる。実行では`enrich`が地理院へ問い合わせる（1サイクル40件まで、通信を試した行ごとに0.2秒待ち。件数は`queried`＝試した行、`resolved`＝うち確定した行）。通信の障害（切断・時間切れ・429・5xx）は短い待ちで2回まで取り直し、接続できない・429はすぐ段を中断して失敗にする。5xx・時間切れ・切断は、その座標を30分以上飛ばして次へ進み、続けて3つの座標で起きたら中断する。片方のAPI（逆ジオか標高）だけが障害のあいだは、その座標を確定しない（Pythonは片方の応答だけで確定する）。
+- 取り込みを 1 回だけ手で動かす: `geoframe sync`（`GEOFRAME_INGEST=1`が要る）。**`serve`が動いているあいだは、管理画面の運用タブの「同期をいま回す」「品質解析の一括」から同じことができる**ので、CLI は`serve`が動いていないときに使う。**書かずに計画だけ**見るなら`geoframe sync --dry-run`（行・写真・キャッシュ・ロックを変えず、件数だけを出す。ただし SQLite が読み取りでも作る`catalog.db-wal`・`-shm`はできうる。ガードを通さないのは書かないからで、本番機で実行してよいという意味ではない: 向けるのは検証環境の本番コピー（そのバックアップのコピー）だけで、本番の`catalog.db`には向けない。docs/rust-migration/plan.md §2）。**Drive の鍵（`GEOFRAME_DRIVE_KEY`）がある機体では、`--dry-run`も Drive の一覧を読みに接続する**（原本のダウンロードも書き込みもしない。鍵が無ければ通信しない）。通信を避けたいときは、**`GEOFRAME_DRIVE_SYNC=0`を指定する**（§7.4。例: `GEOFRAME_DRIVE_SYNC=0 geoframe sync --dry-run`。`GEOFRAME_DRIVE_SYNC`を知らない版では、存在しない鍵ファイルの絶対パスを`GEOFRAME_DRIVE_KEY`に指定する）。`--data-dir`を変えても鍵の設定は変わらず、`GEOFRAME_DRIVE_KEY`を空文字にしても既定の`drive_key.json`（カレントディレクトリ基準）に戻るので、どちらも通信を避けられない。Driveの一覧が空、または消す行が多すぎる（50件超かつDriveの行の20%超）ときは、削除を保留して件数だけ警告する。意図した削除は、通常は管理画面の運用タブから解除し、`serve`が動いていないときは`geoframe sync --allow-mass-delete`の1回で外す（`--dry-run`と併せて件数を見られる。`serve`の定期実行では外れない。下の「Drive の大量削除の保留」）。位置の推定（`infer`）と地名（`enrich`）の段は、`--dry-run`でも書かず、**`enrich`は地理院に問い合わせない**（件数だけ。`infer`は推定・取り消しの件数、`enrich`は国外・キャッシュで済む・問い合わせるはずの件数）。取り込み済みの本番コピーでは、`infer`の`inferred`・`updated`・`cancelled`と`enrich`の`candidates`がほぼ0になる。実行では`enrich`が地理院へ問い合わせる（1サイクル40件まで、通信を試した行ごとに0.2秒待ち。件数は`queried`＝試した行、`resolved`＝うち確定した行）。通信の障害（切断・時間切れ・429・5xx）は短い待ちで2回まで取り直し、接続できない・429はすぐ段を中断して失敗にする。5xx・時間切れ・切断は、その座標を30分以上飛ばして次へ進み、続けて3つの座標で起きたら中断する。片方のAPI（逆ジオか標高）だけが障害のあいだは、その座標を確定しない（Pythonは片方の応答だけで確定する）。
 - **Drive の大量削除の保留（T3.7）**: 一覧から消える行が 50 件を超えかつ Drive の行の 20% を超える、または一覧が空のとき、`index_drive`は削除を保留する。**取り込みが有効な`serve`は、保留中だけ`/api/admin/status`の`sync.mass_delete_hold`に件数・理由・開始時刻を出し、管理画面の STATUS タブに赤い注意を出す**（取り込み無効のときと最初のサイクルの前は出ない。記憶はプロセスの中だけで、再起動後の最初のサイクルでまた付く）。**意図した削除なら、通常は管理画面の運用タブから解除する**（保留中の件数・理由と、消える行の集合を確かめて承認する。承認した集合に無い行は消さず、取り直した一覧が空なら再び保留する）。一覧が空のための保留（`empty_listing`）は画面からは解除できず、CLI だけ。削除の直前に、解除前の写しを`DATA_DIR/tmp/catalog-before-release.db`に残す（下の「解除前の写しの戻し方」）。`serve`が動いていないときは`geoframe sync --allow-mass-delete`を 1 回実行する（`serve`が動いていると`.ingest.lock`が二重の取り込みを断る。`sudo deploy/geoframe-admin.sh sync --allow-mass-delete`）。手動で直した位置（`loc_source='manual'`）は、Drive の`md5`・ローカルの`mtime`が変わっても書き換わらない（T3.7）。詳細は[server.md §10.6](../docs/rust-migration/server.md)。
 - **解除前の写しの戻し方**: 運用タブの解除（`Only`）で消す行があるときだけ、削除の直前に`DATA_DIR/tmp/catalog-before-release.db`へ`catalog.db`の写しを作る（`.part`に書いてから置き換える。権限は`catalog.db`と同じ。失敗したら削除しない）。次の手順で戻す。
   1. `serve`を止める（`sudo systemctl stop geoframe-rs`）。
@@ -462,6 +466,47 @@ sudo install -d /etc/geoframe && sudo touch /etc/geoframe/staging  # 検証環�
 sudo chown -R geoframe:geoframe /var/lib/geoframe   # WAL の -shm を作れる持ち主にそろえる
 sudo install -m 0644 /dev/null /etc/default/geoframe # 出力に影響する設定だけ書く。本番に合わせて GEOFRAME_EMBED_BACKEND=local など
 ```
+
+### 7.4 Drive の読み取りを止める・戻す
+
+Drive の鍵を消さずに、読み取りだけを止められます。
+
+止める前に、Drive の写真の取り込みが終わっていることを確かめます。Drive で差し替えた写真は、新しい画像を作り終えるまで表示用の画像が無い状態になり、その途中で止めると、以前は見えていた写真も再開まで表示できません。
+
+1. Drive への写真の追加・差し替えを止める。送信中のものがあれば、終わるまで待つ。
+2. 運用タブで「同期をいま回す」を実行する。原本の取得は 1 周で`GEOFRAME_FETCH_PER_CYCLE`枚（既定 25）までなので、次の 3 つがそろう周が出るまでくり返す。
+   - `index_drive`と`fetch_derivatives`が、どちらも完了している。飛ばされた（省略）ときは、鍵が無い・認証に失敗したなどで Drive を確かめていないので、終わったことにならない。
+   - `index_drive`の件数で、`remote`と`unchanged`が同じ。`malformed`・`deletes_withheld`・`mass_delete_withheld`は 0。Drive の一覧の全部が、ID と MD5 でカタログと一致したことになる。
+   - `fetch_derivatives`の件数で、`pending`が 0。表示用の画像を待っている Drive の写真が無いことになる。
+3. 最後に送った写真が管理画面のライブラリに出て、画像が開くことを見る。
+
+`pending`が 0 にならないときは、取得に失敗し続けている写真が残っています。内訳を確かめて、直すか、画像が無いまま止めるかを決めます。管理画面の「表示ファイル未生成」は、位置の無いローカルの写真も数え、Drive にしか無い写真は数えないので、この判定には使いません。
+
+そのあと`/etc/default/geoframe-rs`に次の行を置き、`sudo systemctl restart geoframe-rs`で反映します。
+
+```sh
+GEOFRAME_DRIVE_SYNC=0
+```
+
+- Drive の段（`index_drive`・`fetch_derivatives`）は、鍵を読まず、通信もせずに省略します。定期の同期、手動の同期、大量削除の保留の解除、`geoframe-admin.sh`からの`sync`が対象です。`geoframe-export`の書き出しは別のサービスなので、この設定では止まりません。
+- 登録済みの写真は残り、表示も続きます。表示用の画像をまだ作っていない Drive の写真は、読み取りを再開するまで画像がありません。
+- 管理画面の運用タブに「Drive の読み取りは停止中」と出ます。大量削除の保留の解除は受け付けません。起動ログには`drive_sync=0`と出ます。
+
+戻すときはこの行を消すか`GEOFRAME_DRIVE_SYNC=1`にして再起動します。最初の同期サイクルから読み取り、そのときの Drive の一覧に合わせて行を追加・更新・削除します（大量削除を保留する条件は同じです）。
+
+#### `GEOFRAME_DRIVE_SYNC`を知らない版へ戻すとき
+
+前の版は`GEOFRAME_DRIVE_SYNC=0`を無視します。**起動する前に**、`/etc/default/geoframe-rs`で次の2つを両方とも設定してください。`rust-deploy.sh --rollback`は戻したあとに起動するので、実行する前に設定します。同じ名前の行がすでにあれば、その行を書き換えます。
+
+```sh
+GEOFRAME_INGEST=0
+GEOFRAME_DRIVE_KEY=/nonexistent/drive_key.json
+```
+
+- `GEOFRAME_DRIVE_KEY`: 前の版は、鍵があると`sync --dry-run`でも Drive へ接続します。存在しない絶対パスにして、鍵を読めないようにします。
+- `GEOFRAME_INGEST=0`: 前の版で取り込みを動かすと、推定を取り消した写真の表示用の画像への参照が消えます。Drive を読まないあいだは、その画像が戻りません。
+
+`GEOFRAME_INGEST=0`のあいだは同期サイクルと書き込みの操作が止まります。写真の表示は続きます。
 
 ## 8. note 記事用の写真書き出し（geoframe-export）の配置
 

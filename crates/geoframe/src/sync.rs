@@ -307,10 +307,14 @@ pub fn default_stages() -> Vec<Box<dyn Stage>> {
 /// `geoframe sync --allow-mass-delete` の 1 回だけ使う段の一覧: `index_drive` が大量削除の保留を外す。
 /// **`serve` の定期実行は [`default_stages`] で、常に保留する**（環境変数・設定では外せない）。
 pub fn default_stages_allowing_mass_delete() -> Vec<Box<dyn Stage>> {
-    stages(
-        Arc::new(crate::drive::DriveShared::new()),
-        crate::drive::Allow::Yes,
-    )
+    allowing_mass_delete_stages_with(Arc::new(crate::drive::DriveShared::new()))
+}
+
+/// [`default_stages_allowing_mass_delete`] の、Drive の状態を指定できる形（試験用）。
+pub(crate) fn allowing_mass_delete_stages_with(
+    drive: Arc<crate::drive::DriveShared>,
+) -> Vec<Box<dyn Stage>> {
+    stages(drive, crate::drive::Allow::Yes)
 }
 
 /// 運用コンソールの「保留の解除」が走らせる段の一覧: `index_drive` の 1 段だけで、承認した行の集合（`ids`）に限って

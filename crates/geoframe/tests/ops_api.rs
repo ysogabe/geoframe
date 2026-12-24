@@ -104,7 +104,21 @@ impl Server {
         Self::build(true, Some(handlers), Some(ai_json)).await
     }
 
+    /// `GEOFRAME_DRIVE_SYNC` を `value` にした `serve`。
+    async fn start_with_drive_sync(ingest: bool, value: &str) -> Self {
+        Self::build_env(ingest, None, None, &[("GEOFRAME_DRIVE_SYNC", value)]).await
+    }
+
     async fn build(ingest: bool, ai: Option<Vec<Arc<dyn Handler>>>, ai_json: Option<&str>) -> Self {
+        Self::build_env(ingest, ai, ai_json, &[]).await
+    }
+
+    async fn build_env(
+        ingest: bool,
+        ai: Option<Vec<Arc<dyn Handler>>>,
+        ai_json: Option<&str>,
+        extra: &[(&str, &str)],
+    ) -> Self {
         let dir = TempDir::new("ops-api");
         let ai_config = ai_json.map(|json| {
             let path = dir.path().join("ai.json");
@@ -114,6 +128,7 @@ impl Server {
         let env: Vec<(&str, &str)> = ai_config
             .iter()
             .map(|path| ("GEOFRAME_AI_CONFIG", path.as_str()))
+            .chain(extra.iter().copied())
             .collect();
         let (path, mut db) = build_empty_catalog(dir.path(), "");
         let mut catalog = Catalog::open(&path).unwrap();
@@ -300,7 +315,8 @@ async fn without_ingest_get_says_so_and_every_post_is_503() {
     assert_eq!(
         response.json(),
         json!({
-            "ok": true, "ingest": false, "worker": null, "hold": null, "ai": null, "history": []
+            "ok": true, "ingest": false, "drive_sync": true, "worker": null, "hold": null, "ai": null,
+            "history": []
         })
     );
     let token = "0123456789abcdef";
@@ -532,6 +548,174 @@ async fn after_the_stop_signal_drive_release_is_503_before_any_hold_check() {
         .await;
     assert_eq!(response.status, 503, "hold_changed: {}", response.text());
     assert!(server.board.snapshot().queued.is_none());
+}
+
+// ---------------------------------------------------------------- GEOFRAME_DRIVE_SYNC（photo-direct-upload の AC8）
+
+#[tokio::test]
+async fn get_tells_whether_drive_is_read_with_and_without_ingest() {
+    assert_eq!(Server::start().await.ops().await["drive_sync"], true);
+    for ingest in [true, false] {
+        for (value, want) in [("0", false), ("1", true), ("", true)] {
+            let server = Server::start_with_drive_sync(ingest, value).await;
+            let body = server.ops().await;
+            assert_eq!(body["ingest"], ingest);
+            assert_eq!(body["drive_sync"], want, "{ingest} {value:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn drive_release_is_409_drive_sync_off_before_the_hold_is_looked_at() {
+    let server = Server::start_with_drive_sync(true, "0").await;
+    let token = "0123456789abcdef";
+    let release = |token: &str| json!({ "token": token });
+    // 保留が無くても no_hold ではなく drive_sync_off
+    let response = server.post("drive-release", &release(token)).await;
+    assert_eq!(response.status, 409, "{}", response.text());
+    assert_eq!(error_of(&response), "drive_sync_off");
+    // 解除できる保留があり、印が合っていても断る
+    let token = server.hold_ratio(&[1, 2, 3]).await;
+    let response = server.post("drive-release", &release(&token)).await;
+    assert_eq!(response.status, 409, "{}", response.text());
+    assert_eq!(error_of(&response), "drive_sync_off");
+    let body = server.ops().await;
+    assert!(body["worker"]["queued"].is_null(), "{body}");
+    // 本文の形の 400 が先。ほかの操作（手動の同期・品質解析）は受け付ける
+    let response = server.post("drive-release", &release("zz")).await;
+    assert_eq!(response.status, 400, "{}", response.text());
+    let response = server.post("sync", &json!({})).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    // 停止の合図のあとは 503 が先
+    server.stop.stop();
+    let response = server.post("drive-release", &release(&token)).await;
+    assert_eq!(response.status, 503, "{}", response.text());
+    // 取り込みが無効なら 503 が先
+    let server = Server::start_with_drive_sync(false, "0").await;
+    let response = server.post("drive-release", &release(&token)).await;
+    assert_eq!(response.status, 503, "{}", response.text());
+}
+
+/// `GET` の応答を、本文をバイト列のまま返す（サムネイルは JPEG）。
+fn get_bytes(port: u16, path: &str) -> (u16, Vec<u8>) {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, raw[split + 4..].to_vec())
+}
+
+/// `GEOFRAME_DRIVE_SYNC=0` の本物の `serve`: Drive の段は定期の周でも手動の同期でも飛び、回転済みの写真の推定が
+/// 取り消されても `display`・`rotation` が残って、一覧とサムネイルが返る。鍵は読めないファイルにしておく（段の入口の
+/// 判定が外れた場合も、外へは出ずに理由が「認証に失敗」になって落ちる）。
+#[test]
+fn a_real_serve_with_drive_sync_off_keeps_showing_the_photos_drive_brought_in() {
+    let dir = TempDir::new("ops-serve-drive-off");
+    let data = dir.path().join("data");
+    let db = production_shaped_db(&data);
+    fs::create_dir_all(data.join("derivatives")).unwrap();
+    fs::write(data.join("derivatives/d1.r90.jpg"), solid_jpeg(40)).unwrap();
+    // 起点の写真はもう無い推定の行
+    db.execute_batch(
+        "INSERT INTO photos(id, source, drive_id, name, md5, taken_at, lat, lon, loc_source,
+                            inferred_from, infer_dt_s, display, rotation)
+         VALUES(7, 'drive', 'd1', 'turned.jpg', 'md5-d1', '2024-05-06 10:05', 35.0, 139.0, 'inferred',
+                999, 60, 'derivatives/d1.r90.jpg', 90)",
+    )
+    .unwrap();
+    let key = dir.path().join("broken_drive_key.json");
+    fs::write(&key, "not a key").unwrap();
+    let server = Child1::start(
+        dir.path(),
+        &data,
+        &[
+            ("GEOFRAME_DRIVE_SYNC", "0"),
+            ("GEOFRAME_DRIVE_KEY", key.to_str().unwrap()),
+        ],
+    );
+    let check_drive_stages = |record: &Value| {
+        for name in ["index_drive", "fetch_derivatives"] {
+            let s = stage(record, name);
+            assert_eq!(s["result"], "skipped", "{record}");
+            assert!(
+                s["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("GEOFRAME_DRIVE_SYNC=0"),
+                "{record}"
+            );
+        }
+    };
+    check_drive_stages(&server.wait_first_cycle());
+    assert_eq!(server.get_ops()["drive_sync"], false);
+    let (status, body) = server.post("sync", &json!({}));
+    assert_eq!(status, 200, "{body}");
+    let record = server.wait_history(body["request"]["id"].as_u64().unwrap(), 20);
+    assert_eq!(record["outcome"], "done", "{record}");
+    check_drive_stages(&record);
+    let (status, body) = server.post("drive-release", &json!({ "token": "0123456789abcdef" }));
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (409, Some("drive_sync_off")),
+        "{body}"
+    );
+
+    let row = db
+        .query_row(
+            "SELECT lat, loc_source, display, rotation, md5 FROM photos WHERE id=7",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, Option<f64>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            None,
+            None,
+            "derivatives/d1.r90.jpg".into(),
+            90,
+            "md5-d1".into()
+        )
+    );
+    let mut thumb_url = String::new();
+    for query in ["filter=all", "filter=noloc"] {
+        let (status, _, body) = http(
+            server.port,
+            "GET",
+            &format!("/api/admin/photos?{query}"),
+            None,
+        )
+        .expect("GET /api/admin/photos");
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("turned.jpg"), "{query}: {body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        thumb_url = body["items"][0]["thumb"].as_str().unwrap().to_owned();
+    }
+    // 一覧が返す URL（`?v=` つき）でサムネイルが返る
+    let (status, thumb) = get_bytes(server.port, &thumb_url);
+    assert_eq!(status, 200, "{thumb_url}");
+    assert!(thumb.starts_with(&[0xff, 0xd8]), "JPEG ではない");
+    // ライブラリの語の検索でも返る
+    let (status, _, body) =
+        http(server.port, "GET", "/api/admin/photos?q=turned", None).expect("語の検索の GET");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("turned.jpg"), "{body}");
+    assert!(!server.log().contains("認証エラー"), "{}", server.log());
 }
 
 // ---------------------------------------------------------------- AC4（API 分）: drive-release

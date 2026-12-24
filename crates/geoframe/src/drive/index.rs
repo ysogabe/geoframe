@@ -53,6 +53,8 @@ use crate::sync::{Counts, Stage, StageCtx, StageError, StageOutcome};
 
 /// 鍵が無いときの `Skipped` の理由（定型文）。
 pub(super) const NO_KEY: &str = "Drive の鍵が無いので飛ばします";
+/// `GEOFRAME_DRIVE_SYNC=0` で省略したときの理由。2 つの段の入口で、鍵を見る前に返す。
+pub(super) const SYNC_OFF: &str = "Drive の読み取りは設定で停止中です（GEOFRAME_DRIVE_SYNC=0）";
 /// 認証に失敗したときの理由。
 pub(super) const AUTH_FAILED: &str = "Drive の認証に失敗したので飛ばします";
 /// 停止の合図で中断したとき。
@@ -160,7 +162,7 @@ pub struct MassDeleteHold {
 ///
 /// - 保留があれば `Some`、計画が保留なしだったら `None` に戻る（`geoframe sync --allow-mass-delete` か運用タブの解除で消したあと、
 ///   または Drive の一覧が元に戻ったあとの、**この `serve` の次のサイクル**）。
-/// - 鍵が無い・認証に失敗・一覧の取得に失敗・停止の合図で中断したサイクルは何も確かめていないので、直前の記憶を変えない
+/// - `GEOFRAME_DRIVE_SYNC=0`・鍵が無い・認証に失敗・一覧の取得に失敗・停止の合図で中断したサイクルは何も確かめていないので、直前の記憶を変えない
 ///   （`checked_at` が古いままなので、画面では「最後に確かめた時刻」で分かる）。
 /// - 取り込みが無効（`GEOFRAME_INGEST=0`）の `serve` には、この記憶自体が無い（`index_drive` が動かない）。
 #[derive(Debug, Default)]
@@ -770,6 +772,11 @@ impl IndexDrive {
         ctx: &StageCtx<'_>,
         stopped: impl Fn() -> bool + Send + 'static,
     ) -> Result<StageOutcome, StageError> {
+        // 設定で止めているときは、鍵のファイルも保留の記憶も触らずに終える（定期・手動・保留の解除・CLI・`--dry-run`
+        // はすべてこの段を通る）
+        if !ctx.config.drive_sync {
+            return Ok(StageOutcome::Skipped(SYNC_OFF));
+        }
         self.shared.set_auth_failed(false);
         let key = &ctx.config.drive_key;
         if !key.exists() {

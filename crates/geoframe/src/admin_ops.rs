@@ -2,7 +2,8 @@
 //!
 //! - `GET /api/admin/ops`: 同期ワーカーの掲示板（[`crate::ops::Board`]）と大量削除の保留の記憶
 //!   （[`crate::drive::MassDeleteBoard`]）の写しを返す。**DB は読まない**（3 秒ごとの読み直しが DB を引かない）。
-//!   `INGEST=0`（掲示板が無い）でも 200 で、`ingest: false` と空の項目だけを返す。
+//!   `INGEST=0`（掲示板が無い）でも 200 で、`ingest: false` と空の項目だけを返す。`drive_sync`
+//!   （`GEOFRAME_DRIVE_SYNC`。Drive の読み取りが有効か）はどちらの形にも入る。
 //! - `POST /api/admin/ops/sync`・`/quality-scan`・`/drive-release`: 要求を掲示板に 1 つ入れるだけで、実行は同期ワーカーの
 //!   1 本のスレッドが順に行う（応答は受付の `request`。進み具合は `GET` で読む）。
 //! - `POST /api/admin/ops/ai-retry`・`/ai-release-pause`: 同期ワーカーの待ち行列には入れず、POST の中（`spawn_blocking`）で
@@ -18,7 +19,7 @@
 //! - 応答・ログに保留した行の ID・パス・SQLite の文面を出さない。エラーの本文は固定の符号だけ。
 //! - 判定の順序は `update::set_flag` と同じ: 本文の形 400 → 掲示板が無ければ 503 → 状態による 409。
 //!
-//! 運用固有の失敗は `{"ok": false, "error": "<符号>"}`（409 `busy`・`too_soon`・`no_hold`・`not_releasable`・`hold_changed`）。
+//! 運用固有の失敗は `{"ok": false, "error": "<符号>"}`（409 `busy`・`too_soon`・`drive_sync_off`・`no_hold`・`not_releasable`・`hold_changed`）。
 //! 共通の入口（CSRF 403・413・400・500）は `post.rs` のまま。
 
 use std::sync::{Arc, Mutex, TryLockError};
@@ -43,6 +44,7 @@ const BAD_PARAMS: &str = "bad_params";
 const BUSY: &str = "busy";
 const TOO_SOON: &str = "too_soon";
 const NO_HOLD: &str = "no_hold";
+const DRIVE_SYNC_OFF: &str = "drive_sync_off";
 const NOT_RELEASABLE: &str = "not_releasable";
 const HOLD_CHANGED: &str = "hold_changed";
 const CONFIG_UNAVAILABLE: &str = "config_unavailable";
@@ -69,6 +71,7 @@ fn build(state: &AppState) -> Value {
         return json!({
             "ok": true,
             "ingest": false,
+            "drive_sync": state.config.drive_sync,
             "worker": null,
             "hold": null,
             "ai": null,
@@ -79,6 +82,7 @@ fn build(state: &AppState) -> Value {
     json!({
         "ok": true,
         "ingest": true,
+        "drive_sync": state.config.drive_sync,
         "poll_minutes": poll_minutes(state.config.drive_poll()),
         "worker": snapshot.worker_json(),
         "hold": state
@@ -168,19 +172,24 @@ fn parse_token(payload: &Map<String, Value>) -> Result<String, ApiError> {
 
 /// `POST /api/admin/ops/drive-release`。画面が見た保留（`token`）の行の集合に限って、大量削除の保留を解除する要求。
 ///
-/// 判定の順序: `token` の形（400）→ 掲示板が無ければ 503 → 停止の合図のあとは 503 → 保留が無い（409 `no_hold`）→ 一覧が空のための保留
+/// 判定の順序: `token` の形（400）→ 掲示板が無ければ 503 → 停止の合図のあとは 503 → Drive の読み取りを設定で止めている
+/// （`drive_sync` が偽。409 `drive_sync_off`）→ 保留が無い（409 `no_hold`）→ 一覧が空のための保留
 /// （409 `not_releasable`）→ 印の不一致（409 `hold_changed`）→ 受付（409 `busy`・`too_soon`、503）。実行の直前にもワーカーが
 /// 印を照らし直し、削除は承認した行の集合に限られる（`Allow::Only`）。
 pub fn drive_release(
     payload: &Map<String, Value>,
     ops: Option<&Arc<Board>>,
     mass_delete: Option<&Arc<MassDeleteBoard>>,
+    drive_sync: bool,
 ) -> Result<Value, ApiError> {
     let token = parse_token(payload)?;
     let board = board_or_unavailable(ops)?;
     // 停止の合図のあとは、保留の判定（409）より先に 503
     if board.is_stopping() {
         return Err(ApiError::Unavailable);
+    }
+    if !drive_sync {
+        return Err(ApiError::Busy(DRIVE_SYNC_OFF.into()));
     }
     let hold = mass_delete
         .and_then(|b| b.current())

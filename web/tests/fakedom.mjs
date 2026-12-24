@@ -390,6 +390,7 @@ export function buildAdminDom(){
   // 運用タブ（admin.html の #v-ops と同じ id）
   const ops = mk('section', {id: 'v-ops', cls: 'hidden'}, main);
   const opp = mk('div', {cls: 'panel'}, ops);
+  mk('div', {id: 'o-drive-off', cls: 'cfg-note info hidden', text: 'Drive の読み取りは停止中（GEOFRAME_DRIVE_SYNC=0）。登録済みの写真はそのまま表示されます'}, opp);
   mk('div', {id: 'o-readonly', cls: 'cfg-note hidden', text: '取り込みが無効なので運用操作はできない（読み取り専用の起動）'}, opp);
   const oact = mk('div', {id: 'o-actions', cls: 'hidden'}, opp);
   mk('button', {id: 'o-sync', cls: 'btn', text: '同期をいま回す'}, mk('div', {cls: 'op-row'}, oact)).disabled = true;
