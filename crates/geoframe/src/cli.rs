@@ -91,7 +91,9 @@ const USAGE: &str = "\
                                         Drive の鍵（GEOFRAME_DRIVE_KEY）があれば、一覧を読みに Drive へ接続する
                                         （原本のダウンロードはしない。鍵が無ければ Drive の段は通信せずに飛ばす。地名の段（enrich）は
                                         --dry-run では地理院に問い合わせず、件数だけを出す。Drive への通信を避けるなら、
-                                        存在しない鍵ファイルの絶対パスを GEOFRAME_DRIVE_KEY に与える。--data-dir では避けられない）。
+                                        GEOFRAME_DRIVE_SYNC=0 にする。--data-dir では避けられない）。
+                                        GEOFRAME_DRIVE_SYNC=0 のときは、--dry-run・--allow-mass-delete を含めて Drive の段を
+                                        飛ばし、鍵も読まず、Drive の行も変えない。
                                         Drive の一覧が空、または消す行が多すぎる（50 件超かつ Drive の行の 20% 超）ときは
                                         削除を保留する。意図した削除は、serve が動いているあいだは運用タブから解除する。
                                         動いていないときは --allow-mass-delete を付けた 1 回だけで外す
@@ -623,9 +625,14 @@ fn stages_for(allow_mass_delete: bool) -> Vec<Box<dyn crate::sync::Stage>> {
 
 /// 書かずに計画を出す。書き込み接続を作らず、DB は読み取り専用、キャッシュは凍結して読む。
 fn sync_dry_run(config: &Config, allow_mass_delete: bool) -> ExitCode {
+    let drive = if config.drive_sync {
+        "Drive の鍵があれば一覧を読みに接続します（原本のダウンロードはしません）"
+    } else {
+        "Drive の読み取りは停止中なので接続しません（GEOFRAME_DRIVE_SYNC=0）"
+    };
     println!(
         "dry-run: 何も書きません（行・ファイル・キャッシュ・ロックは変えません。SQLite の WAL 関連ファイルだけはできうります）。\
-         Drive の鍵があれば一覧を読みに接続します（原本のダウンロードはしません）"
+         {drive}"
     );
     let read = match crate::db::open_read_only(&config.db_path()) {
         Ok(conn) => conn,
@@ -693,7 +700,7 @@ fn sync_dry_run(config: &Config, allow_mass_delete: bool) -> ExitCode {
         http: &http,
         stop: &stop,
     };
-    if allow_mass_delete {
+    if allow_mass_delete && config.drive_sync {
         println!("--allow-mass-delete: Drive の大量削除の保留を外した場合の件数を数えます");
     }
     let report = crate::sync::run_cycle(&stages_for(allow_mass_delete), &ctx);

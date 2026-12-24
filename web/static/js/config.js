@@ -23,6 +23,7 @@ const CONFIG_ITEMS = [
   {key: 'GEOFRAME_LOG', group: 'ingest', label: 'ログの詳しさ', unit: ''},
   {key: 'GEOFRAME_INGEST', group: 'ingest', label: '取り込み（DB への書き込みと同期サイクル）。1 で有効、0 は書かないモード', unit: ''},
   {key: 'GEOFRAME_DRIVE_POLL_MIN', group: 'ingest', label: '同期サイクルの間隔', unit: '分'},
+  {key: 'GEOFRAME_DRIVE_SYNC', group: 'ingest', label: 'Drive の読み取り。1 で有効、0 は Drive へつながない（登録済みの写真は残る）', unit: ''},
   {key: 'GEOFRAME_PHOTOS_DIR', group: 'ingest', label: 'ローカル写真の置き場（データ置き場からの相対）', unit: ''},
   {key: 'GEOFRAME_FETCH_PER_CYCLE', group: 'ingest', label: '同期 1 サイクルで derivative を作る枚数', unit: '枚'},
   {key: 'GEOFRAME_QUALITY_PER_CYCLE', group: 'ingest', label: '同期 1 サイクルで品質を解析する枚数', unit: '枚'},

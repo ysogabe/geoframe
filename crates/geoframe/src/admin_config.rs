@@ -144,6 +144,7 @@ fn file_state(config: &Config, item: EnvItem) -> &'static str {
         | EnvItem::Log
         | EnvItem::Ingest
         | EnvItem::DrivePollMin
+        | EnvItem::DriveSync
         | EnvItem::PhotosDir
         | EnvItem::FetchPerCycle
         | EnvItem::QualityPerCycle
@@ -204,6 +205,7 @@ fn value_of(config: &Config, item: EnvItem) -> Option<String> {
         EnvItem::Log => Some(config.log_level.as_str().into()),
         EnvItem::Ingest => Some(flag(config.ingest)),
         EnvItem::DrivePollMin => Some(config.drive_poll_min.to_string()),
+        EnvItem::DriveSync => Some(flag(config.drive_sync)),
         EnvItem::PhotosDir => path(config.photos_dir_setting()),
         EnvItem::FetchPerCycle => Some(config.fetch_per_cycle.to_string()),
         EnvItem::QualityPerCycle => Some(config.quality_per_cycle.to_string()),
@@ -607,6 +609,7 @@ mod tests {
             ("GEOFRAME_LOG", "info"),
             ("GEOFRAME_INGEST", "0"),
             ("GEOFRAME_DRIVE_POLL_MIN", "10"),
+            ("GEOFRAME_DRIVE_SYNC", "1"),
             ("GEOFRAME_PHOTOS_DIR", "photos"),
             ("GEOFRAME_FETCH_PER_CYCLE", "25"),
             ("GEOFRAME_QUALITY_PER_CYCLE", "25"),

@@ -33,6 +33,7 @@
 - `GEOFRAME_QUALITY_PER_CYCLE` — 既定値 `GEOFRAME_FETCH_PER_CYCLE` と同じ。同期 1 サイクルで品質を解析する枚数（0 は 1 として扱う）。
 - `GEOFRAME_DRIVE_KEY` — 既定値 `drive_key.json`（相対はカレントディレクトリ基準。本番は絶対パス）。Google Drive のサービスアカウント鍵 JSON のパス。設定が持つのはパスだけで、中身は読み込み時にしか触れない。
 - `GEOFRAME_DRIVE_FOLDER` — 既定値 `GeoFrame`。取り込む Drive のフォルダ（名前、または 20 字以上の英数字なら ID）。
+- `GEOFRAME_DRIVE_SYNC` — Rust だけ。既定値 `1`（有効）。`0` にすると Drive を読まない。`index_drive` と `fetch_derivatives` の段は、鍵のファイルを読まず、通信もせずに省略する。定期の同期、手動の同期、大量削除の保留の解除、`geoframe sync`（`--dry-run`・`--allow-mass-delete` を含む）のすべてが対象になる。この 2 つの段が Drive の写真の行と表示用の画像を変えることはなく、登録済みの写真は表示できる。`1` に戻すと読み取りを再開する。`0`・`1` 以外の値では起動しない。止め方と戻し方は [`deploy/README.md` §7.4](../../deploy/README.md)。
 
 ### 位置推定・地図
 

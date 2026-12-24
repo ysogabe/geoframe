@@ -20,6 +20,7 @@
 //! | 地図タイルの上流取得の毎分の上限（全体。0 は上流へ行かない） | なし | `GEOFRAME_TILE_FETCH_PER_MIN` | `240` |
 //! | 取り込み（DB への書き込み・同期サイクル）を有効にするか（**Rust だけの項目**） | なし | `GEOFRAME_INGEST`（`0`/`1`） | `0`（無効） |
 //! | 同期サイクルの間隔（分） | なし | `GEOFRAME_DRIVE_POLL_MIN` | `10` |
+//! | Drive の読み取りを行うか（0 は Drive へつながない。**Rust だけの項目**） | なし | `GEOFRAME_DRIVE_SYNC`（`0`/`1`） | `1`（有効） |
 //! | ローカル写真の置き場（`DATA_DIR` からの相対。絶対でも、解決した先が `DATA_DIR` の中なら可） | なし | `GEOFRAME_PHOTOS_DIR` | `photos` |
 //! | 同期 1 サイクルで derivative を作る枚数 | なし | `GEOFRAME_FETCH_PER_CYCLE` | `25` |
 //! | 同期 1 サイクルで品質を解析する枚数（0 は 1 として扱う） | なし | `GEOFRAME_QUALITY_PER_CYCLE` | `GEOFRAME_FETCH_PER_CYCLE` と同じ |
@@ -199,6 +200,7 @@ pub enum EnvItem {
     Log,
     Ingest,
     DrivePollMin,
+    DriveSync,
     PhotosDir,
     FetchPerCycle,
     QualityPerCycle,
@@ -237,6 +239,7 @@ impl EnvItem {
         EnvItem::Log,
         EnvItem::Ingest,
         EnvItem::DrivePollMin,
+        EnvItem::DriveSync,
         EnvItem::PhotosDir,
         EnvItem::FetchPerCycle,
         EnvItem::QualityPerCycle,
@@ -274,6 +277,7 @@ impl EnvItem {
             EnvItem::Log => "GEOFRAME_LOG",
             EnvItem::Ingest => "GEOFRAME_INGEST",
             EnvItem::DrivePollMin => "GEOFRAME_DRIVE_POLL_MIN",
+            EnvItem::DriveSync => "GEOFRAME_DRIVE_SYNC",
             EnvItem::PhotosDir => "GEOFRAME_PHOTOS_DIR",
             EnvItem::FetchPerCycle => "GEOFRAME_FETCH_PER_CYCLE",
             EnvItem::QualityPerCycle => "GEOFRAME_QUALITY_PER_CYCLE",
@@ -313,6 +317,7 @@ impl EnvItem {
             | EnvItem::Log
             | EnvItem::Ingest
             | EnvItem::DrivePollMin
+            | EnvItem::DriveSync
             | EnvItem::PhotosDir
             | EnvItem::FetchPerCycle
             | EnvItem::QualityPerCycle
@@ -402,6 +407,9 @@ pub struct Config {
     /// Drive のサービスアカウント鍵 JSON のパス（絶対パス）。`GEOFRAME_DRIVE_KEY`。**持つのはパスだけ**で、
     /// 中身は [`crate::drive`] が段の中で読む（設定にも起動ログにも載せない。パスは `GET /api/admin/config` だけが出す）。
     pub drive_key: PathBuf,
+    /// Drive の読み取りを行うか。`GEOFRAME_DRIVE_SYNC`。既定は有効。無効のとき、`index_drive`・`fetch_derivatives` の
+    /// 2 つの段は鍵のファイルも見ずに省略する（行・ファイル・保留の記録は変えない）。
+    pub drive_sync: bool,
     /// 取り込む Drive のフォルダ。`GEOFRAME_DRIVE_FOLDER`（名前、または 20 字以上の英数字・`_`・`-` なら ID）。
     /// 起動ログには載せない（フォルダ名は利用者の情報。`GET /api/admin/config` だけが設定どおりに出す）。
     pub drive_folder: String,
@@ -599,6 +607,18 @@ impl Config {
                 .unwrap_or_else(|| DEFAULT_DRIVE_KEY.into()),
         ))
         .map_err(|e| ConfigError(format!("GEOFRAME_DRIVE_KEY を絶対パスにできません: {e}")))?;
+        let drive_sync = match get("GEOFRAME_DRIVE_SYNC") {
+            Some(raw) => match raw.trim() {
+                "1" => true,
+                "0" => false,
+                _ => {
+                    return Err(ConfigError(
+                        "GEOFRAME_DRIVE_SYNC は 0（停止）か 1（有効）で指定してください".into(),
+                    ));
+                }
+            },
+            None => true,
+        };
         let drive_folder = get("GEOFRAME_DRIVE_FOLDER")
             .unwrap_or_else(|| DEFAULT_DRIVE_FOLDER.into())
             .trim()
@@ -645,6 +665,7 @@ impl Config {
             fetch_per_cycle,
             quality_per_cycle,
             drive_key,
+            drive_sync,
             drive_folder,
             ai,
             ai_config_path,
@@ -711,7 +732,7 @@ impl Config {
     /// 起動ログ用の要約。**ここに載せた項目だけ**がログに出る（秘密になりうる項目は載せない）。
     pub fn log_summary(&self) -> String {
         format!(
-            "listen={} data_dir={} allowed_hosts={} log={:?} tz={} infer_min={} infer_offset_min={} embed={} tile_cache_max_mb={} ingest={} drive_poll_min={} fetch_per_cycle={} quality_per_cycle={} ai={}",
+            "listen={} data_dir={} allowed_hosts={} log={:?} tz={} infer_min={} infer_offset_min={} embed={} tile_cache_max_mb={} ingest={} drive_poll_min={} fetch_per_cycle={} quality_per_cycle={} ai={} drive_sync={}",
             self.listen,
             self.data_dir.display(),
             self.allowed_hosts.len(),
@@ -726,6 +747,7 @@ impl Config {
             self.fetch_per_cycle,
             self.quality_per_cycle,
             self.ai.summary(),
+            if self.drive_sync { 1 } else { 0 },
         )
     }
 }
@@ -1084,6 +1106,40 @@ mod tests {
     }
 
     #[test]
+    fn drive_sync_is_on_by_default_and_read_like_ingest() {
+        // 未設定・空文字は有効（今までどおり Drive を読む）
+        for vars in [
+            &[][..],
+            &[("GEOFRAME_DRIVE_SYNC", "")],
+            &[("GEOFRAME_DRIVE_SYNC", " ")],
+        ] {
+            let c = load(vars, &Overrides::default()).unwrap();
+            assert!(c.drive_sync, "{vars:?}");
+            assert_eq!(
+                c.sources["GEOFRAME_DRIVE_SYNC"],
+                Source::Default,
+                "{vars:?}"
+            );
+            assert!(c.log_summary().ends_with(" drive_sync=1"), "{vars:?}");
+        }
+        for (raw, want) in [("1", true), ("0", false), (" 0 ", false)] {
+            let c = load(&[("GEOFRAME_DRIVE_SYNC", raw)], &Overrides::default()).unwrap();
+            assert_eq!(c.drive_sync, want, "{raw:?}");
+            assert_eq!(c.sources["GEOFRAME_DRIVE_SYNC"], Source::Env, "{raw:?}");
+        }
+        let c = load(&[("GEOFRAME_DRIVE_SYNC", "0")], &Overrides::default()).unwrap();
+        assert!(c.log_summary().ends_with(" drive_sync=0"));
+        // 不正な値は起動を断る（値は出さない）
+        for bad in ["true", "false", "2", "off", "00"] {
+            let err = load(&[("GEOFRAME_DRIVE_SYNC", bad)], &Overrides::default()).unwrap_err();
+            assert_eq!(
+                err.0, "GEOFRAME_DRIVE_SYNC は 0（停止）か 1（有効）で指定してください",
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_ingest_and_poll_are_errors_without_echoing_the_value() {
         for (key, value) in [
             ("GEOFRAME_INGEST", "true"),
@@ -1303,7 +1359,7 @@ mod tests {
         let names: Vec<&str> = EnvItem::ALL.iter().map(|i| i.name()).collect();
         let unique: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(names.len(), unique.len(), "名前の重複: {names:?}");
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
         assert!(names.iter().all(|n| n.starts_with("GEOFRAME_")));
         let c = load(&[], &Overrides::default()).unwrap();
         let keys: BTreeSet<&str> = c.sources.keys().copied().collect();

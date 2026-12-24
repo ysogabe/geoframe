@@ -1813,3 +1813,89 @@ fn deactivate_space_needs_ingest_the_guard_and_a_stopped_service_and_keeps_every
         text(&out.stdout)
     );
 }
+
+/// `GEOFRAME_DRIVE_SYNC=0` では、`sync` の実行・`--dry-run`・`--allow-mass-delete` のどれも Drive の段を飛ばし、
+/// 案内も「接続しない」になる。鍵は読めないファイルにしておく（段の入口の判定が外れた場合も、外へは出ずに理由が
+/// 「認証に失敗」になって落ちる）。
+#[test]
+fn sync_with_drive_sync_off_skips_the_drive_stages_in_every_form_and_keeps_the_rows() {
+    let dir = Dir::new("drive-off");
+    let data = dir.0.as_path();
+    production_shaped_db(data);
+    let elsewhere = Dir::new("drive-off-key");
+    let key = elsewhere.0.join("broken_drive_key.json");
+    fs::write(&key, "not a key").unwrap();
+    let rows = || -> Vec<(String, Option<String>)> {
+        let conn = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT drive_id, display FROM photos WHERE source='drive' ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let before = rows();
+    assert_eq!(before.len(), 3);
+    let envs = [
+        ("GEOFRAME_INGEST", "1"),
+        ("GEOFRAME_DRIVE_SYNC", "0"),
+        ("GEOFRAME_DRIVE_KEY", key.to_str().unwrap()),
+    ];
+    let data_dir = data.to_str().unwrap();
+    for flags in [
+        &["--dry-run"][..],
+        &["--dry-run", "--allow-mass-delete"],
+        &[],
+        &["--allow-mass-delete"],
+    ] {
+        let mut args = vec!["sync", "--data-dir", data_dir];
+        args.extend_from_slice(flags);
+        let out = run(&args, &envs);
+        let stdout = text(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{flags:?}: {stdout}\n{}",
+            text(&out.stderr)
+        );
+        for stage in ["index_drive", "fetch_derivatives"] {
+            assert!(
+                stdout.contains(&format!(
+                    "段 {stage}: 省略（Drive の読み取りは設定で停止中です（GEOFRAME_DRIVE_SYNC=0））"
+                )),
+                "{flags:?}: {stdout}"
+            );
+        }
+        assert!(!stdout.contains("認証"), "{flags:?}: {stdout}");
+        assert!(!stdout.contains("接続します"), "{flags:?}: {stdout}");
+        assert!(!stdout.contains("保留を外した場合"), "{flags:?}: {stdout}");
+        if flags.contains(&"--dry-run") {
+            assert!(
+                stdout.contains("Drive の読み取りは停止中なので接続しません"),
+                "{flags:?}: {stdout}"
+            );
+        }
+        assert_eq!(rows(), before, "{flags:?}");
+    }
+}
+
+#[test]
+fn an_invalid_drive_sync_value_refuses_to_start() {
+    let dir = Dir::new("drive-bad");
+    let data = dir.0.as_path();
+    production_shaped_db(data);
+    let data_dir = data.to_str().unwrap();
+    for args in [
+        &["serve", "--listen", "127.0.0.1:0", "--data-dir", data_dir][..],
+        &["sync", "--dry-run", "--data-dir", data_dir],
+    ] {
+        let out = run(args, &[("GEOFRAME_DRIVE_SYNC", "off-secret")]);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("GEOFRAME_DRIVE_SYNC は 0（停止）か 1（有効）で指定してください"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stderr.contains("off-secret"), "{stderr}");
+    }
+}

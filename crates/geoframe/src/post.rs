@@ -301,6 +301,7 @@ pub async fn handle(
     let admin = std::sync::Arc::clone(&state.admin);
     let ops = state.ops.clone();
     let mass_delete = state.mass_delete.clone();
+    let drive_sync = state.config.drive_sync;
     let ai_ops = admin_ops::AiOps::of(state);
     // ここから応答が決まるまでが「処理中」。済んだら（守りを落としたら）無通信の期限が戻る
     let busy_guard = busy.map(ConnBusy::enter);
@@ -315,7 +316,7 @@ pub async fn handle(
         Route::OpsSync => admin_ops::sync(ops.as_ref()),
         Route::OpsQualityScan => admin_ops::quality_scan(ops.as_ref()),
         Route::OpsDriveRelease => {
-            admin_ops::drive_release(&payload, ops.as_ref(), mass_delete.as_ref())
+            admin_ops::drive_release(&payload, ops.as_ref(), mass_delete.as_ref(), drive_sync)
         }
         Route::OpsAiRetry => admin_ops::ai_retry(&payload, &ai_ops),
         Route::OpsAiReleasePause => admin_ops::ai_release_pause(&payload, &ai_ops),

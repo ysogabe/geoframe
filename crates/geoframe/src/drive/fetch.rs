@@ -38,7 +38,7 @@ use std::time::Instant;
 
 use rusqlite::params;
 
-use super::index::{AUTH_FAILED, NO_KEY, stage_error};
+use super::index::{AUTH_FAILED, NO_KEY, SYNC_OFF, stage_error};
 use super::{DriveError, DriveShared, Session};
 use crate::backoff::FailureMemo;
 use crate::datadir::DataDir;
@@ -329,6 +329,10 @@ impl Stage for FetchDerivatives {
     }
 
     fn run(&self, ctx: &StageCtx<'_>) -> Result<StageOutcome, StageError> {
+        // 設定で止めているときは、鍵のファイルも失敗の記録も触らず、`--dry-run` の写しも埋めない
+        if !ctx.config.drive_sync {
+            return Ok(StageOutcome::Skipped(SYNC_OFF));
+        }
         // 現行は `svc`（鍵があって認証できたとき）があるときだけ動く
         if !ctx.config.drive_key.exists() {
             return Ok(StageOutcome::Skipped(NO_KEY));

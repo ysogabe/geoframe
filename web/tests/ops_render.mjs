@@ -777,4 +777,74 @@ await test('状況タブの要対応: 大量削除の保留・失敗した AI �
   assert.ok(!t2.includes('失敗したAIジョブ') && !t2.includes('AIの停止') && !t2.includes('Driveの削除の保留'), t2);
 });
 
+// ---- GEOFRAME_DRIVE_SYNC（API の drive_sync） ----
+const DRIVE_SKIP = () => [
+  {name: 'index_drive', result: 'skipped', reason: 'Drive の読み取りは設定で停止中です'},
+  {name: 'fetch_derivatives', result: 'skipped', reason: 'Drive の読み取りは設定で停止中です'},
+  {name: 'enrich', result: 'skipped', reason: 'ほかの理由'},
+  {name: 'quality', result: 'failed'},
+];
+const driveBody = (sync, o = {}) => {
+  const body = opsBody({
+    hold: HOLD(), history: [rec(3, {stages: DRIVE_SKIP()})],
+    worker: {...opsBody().worker, last_cycle: {...CYCLE(), stages: DRIVE_SKIP()}}, ...o,
+  });
+  if(sync !== undefined) body.drive_sync = sync;
+  return body;
+};
+const stageTones = (env, sel) => env.$$(sel + ' tr').filter(tr => tr.dataset.stage).map(tr => {
+  const cls = tr.children[1].children[0].classList;
+  return tr.dataset.stage + ':' + (['good', 'warn', 'bad'].find(c => cls.contains(c)) || 'none');
+});
+const TONES_OFF = ['index_drive:none', 'fetch_derivatives:none', 'enrich:warn', 'quality:bad'];
+const TONES_ON = ['index_drive:warn', 'fetch_derivatives:warn', 'enrich:warn', 'quality:bad'];
+const BUTTONS_NO_HOLD = ['o-sync', 'o-quality', 'o-ai-retry-all', 'o-ai-release-all'];
+
+await test('drive_sync:false は「Drive の読み取りは停止中」を注意でない色で出し、保留の解除は出さず、飛ばした Drive の段を注意の色にしない', async () => {
+  const env = await bootOpen(driveBody(false));
+  assert.ok(!hidden(env, '#o-drive-off'));
+  assert.ok(env.$('#o-drive-off').textContent.includes('Drive の読み取りは停止中'));
+  const cls = env.$('#o-drive-off').classList;
+  assert.ok(cls.contains('info') && !cls.contains('warn') && !cls.contains('bad'));
+  assert.ok(hidden(env, '#o-hold-panel'), '保留があっても解除の区画は出さない');
+  assert.deepEqual(env.$$('#v-ops button').map(b => b.id), BUTTONS_NO_HOLD);
+  assert.deepEqual(stageTones(env, '#o-cycle'), TONES_OFF);
+  assert.deepEqual(stageTones(env, '#o-history'), TONES_OFF);
+  assert.ok(!env.$('#o-sync').disabled, '手動の同期は今までどおり押せる');
+});
+
+await test('drive_sync:true と、項目の無い応答（古いサーバー）は今までどおり', async () => {
+  for(const sync of [true, undefined]){
+    const env = await bootOpen(driveBody(sync));
+    assert.ok(hidden(env, '#o-drive-off'), String(sync));
+    assert.ok(!hidden(env, '#o-hold-panel'), String(sync));
+    assert.deepEqual(env.$$('#v-ops button').map(b => b.id), [...BUTTONS_NO_HOLD, 'o-hold-open']);
+    assert.deepEqual(stageTones(env, '#o-cycle'), TONES_ON);
+    assert.deepEqual(stageTones(env, '#o-history'), TONES_ON);
+  }
+});
+
+await test('読み直しで drive_sync が false になると、開いていた確認を閉じ、段の色も描き直す', async () => {
+  const env = await bootOpen(driveBody(true));
+  env.$('#o-hold-open').click();
+  assert.ok(env.$('#o-hold-confirm'));
+  env.state.body = driveBody(false);
+  await env.tick();
+  assert.ok(!env.$('#o-hold-confirm') && !env.$('#o-hold-open') && hidden(env, '#o-hold-panel'));
+  assert.deepEqual(stageTones(env, '#o-cycle'), TONES_OFF);
+  assert.deepEqual(stageTones(env, '#o-history'), TONES_OFF);
+});
+
+await test('保留の解除の 409 drive_sync_off は停止中と知らせ、確認を閉じて読み直す', async () => {
+  const env = await bootOpen(driveBody(true));
+  env.$('#o-hold-open').click();
+  env.handlers.release = () => respond(409, {ok: false, error: 'drive_sync_off'});
+  // 読み直しの応答がまだ古くても、確認は 409 の語で閉じる
+  env.$('#o-hold-allow').click();
+  await settle();
+  assert.equal(env.toastText(), 'Drive の読み取りは停止中です');
+  assert.ok(!env.$('#o-hold-confirm'));
+  assert.equal(env.gets().length, 2);
+});
+
 console.log(n + ' tests passed');
