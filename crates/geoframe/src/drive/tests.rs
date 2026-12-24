@@ -3374,7 +3374,7 @@ fn derivative_names(e: &Env) -> Vec<String> {
     names
 }
 
-/// 回した写真が取り直されるとき（`display` が NULL に戻った: 推定の取り消し・同じ原本の再取得）、
+/// 回した写真が取り直されるとき（`display` が NULL に戻った: 同じ原本の再取得）、
 /// `fetch_derivatives` は行の `rotation` を当て、回転の API と同じ名前・同じ向きになる。
 #[test]
 fn a_rotated_photo_is_fetched_again_with_the_same_name_and_orientation() {
@@ -3424,6 +3424,31 @@ fn a_rotated_photo_is_fetched_again_with_the_same_name_and_orientation() {
         ((80, 40), vec!["red", "green", "blue", "yellow"])
     );
     assert_eq!(derivative_names(&e), ["j1.jpg"]);
+}
+
+/// 推定の取り消しは `display` と `rotation` を残すので、取得は取り直さない（Drive を止めても表示が残る）。
+#[test]
+fn a_cancelled_inference_keeps_the_derivative_and_is_not_fetched_again() {
+    let e = env("drive-fetch-after-cancel");
+    e.listing(vec![jpeg("j1", "a.jpg", "m1")]);
+    e.stub.set_media("j1", crate::rotate::tests::jpeg(80, 40));
+    e.index();
+    e.done(&e.fetch_stage());
+    rotate_api(&e, id_of(&e, "j1"), 90).unwrap();
+    // 錨の無い推定済みの行にする（錨が消えた状態）
+    e.sql("UPDATE photos SET lat=35.0, lon=139.0, loc_source='inferred' WHERE drive_id='j1'");
+    assert_eq!(get(&e.done(&crate::geo::Infer), "cancelled"), 1);
+
+    let media = e.stub.media_requests().len();
+    assert_eq!(get(&e.done(&e.fetch_stage()), "fetched"), 0);
+    assert_eq!(e.stub.media_requests().len(), media);
+    let row = row_of(&e, "j1").unwrap();
+    assert_eq!(
+        text(&row, "display").as_deref(),
+        Some("derivatives/j1.r90.jpg")
+    );
+    assert_eq!(int(&row, "rotation"), 90);
+    assert_eq!(derivative_names(&e), ["j1.r90.jpg"]);
 }
 
 /// 回転の途中（新しいファイルを書いたあと・DB を更新する前）に、同期サイクルが同じ写真の `display` を

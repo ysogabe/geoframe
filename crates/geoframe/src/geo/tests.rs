@@ -503,39 +503,88 @@ fn 時計のずれは推定する写真の時刻にだけ足す() {
 }
 
 #[test]
-fn 錨が消えたら取り消し_derivativeの列は消し_地名は残す() {
+fn 錨が消えたら取り消し_displayとrotationと地名は残す() {
     let s = setup("geo-infer-cancel");
     s.sql(&format!(
         "{};{}",
         photo(1, Some("2024-05-06 10:00"), Some(TOKYO), Some("exif")),
         photo(2, Some("2024-05-06 10:05"), None, None),
     ));
+    // ローカルの写真も同じ扱い
+    s.sql(
+        "INSERT INTO photos(id, source, path, name, taken_at)
+           VALUES(3, 'local', 'photos/p3.jpg', 'p3.jpg', '2024-05-06 10:06')",
+    );
     s.run(&Infer);
     s.sql(
-        "UPDATE photos SET display='derivatives/x.jpg', place='残る地名', elev=3, muni_cd='13101',
-           pref='東京都', city='千代田区', favorite=1 WHERE id=2",
+        "UPDATE photos SET display='derivatives/x.r90.jpg', rotation=90, place='残る地名', elev=3,
+           muni_cd='13101', pref='東京都', city='千代田区', favorite=1 WHERE id=2;
+         UPDATE photos SET display='photos/p3.jpg', rotation=180 WHERE id=3",
     );
     s.sql("DELETE FROM photos WHERE id=1");
     let counts = s.run(&Infer);
-    assert_eq!(get(&counts, "cancelled"), 1);
-    let row = s.row(2);
-    for column in [
-        "lat",
-        "lon",
-        "loc_source",
-        "inferred_from",
-        "infer_dt_s",
-        "display",
-    ] {
-        assert_eq!(row[column], Value::Null, "{column}");
+    assert_eq!(get(&counts, "cancelled"), 2);
+    for (id, display, rotation) in [(2, "derivatives/x.r90.jpg", 90), (3, "photos/p3.jpg", 180)] {
+        let row = s.row(id);
+        for column in ["lat", "lon", "loc_source", "inferred_from", "infer_dt_s"] {
+            assert_eq!(row[column], Value::Null, "{id}: {column}");
+        }
+        assert_eq!(row["display"], display, "{id}");
+        assert_eq!(row["rotation"], rotation, "{id}");
     }
     // 地名の列とお気に入りには触らない
+    let row = s.row(2);
     assert_eq!(row["place"], "残る地名");
     assert_eq!(row["elev"], 3.0);
     assert_eq!(row["city"], "千代田区");
     assert_eq!(row["favorite"], 1);
     // 取り消した後は、もう一度回しても何も起きない
     assert_eq!(get(&s.run(&Infer), "cancelled"), 0);
+}
+
+#[test]
+fn 取り消した写真はフィードに出ず_推定し直すとdisplayのまま戻る() {
+    let s = setup("geo-infer-cancel-feed");
+    s.sql(&format!(
+        "{};{}",
+        photo(1, Some("2024-05-06 10:00"), Some(TOKYO), Some("exif")),
+        photo(2, Some("2024-05-06 10:05"), None, None),
+    ));
+    s.sql(
+        "INSERT INTO photos(id, source, path, name, taken_at)
+           VALUES(3, 'local', 'photos/p3.jpg', 'p3.jpg', '2024-05-06 10:06')",
+    );
+    s.sql(
+        "UPDATE photos SET display='derivatives/p2.jpg' WHERE id=2;
+         UPDATE photos SET display='photos/p3.jpg' WHERE id=3",
+    );
+    let feed = || -> Vec<i64> {
+        crate::photos::list_photos(&s.read(Mode::Apply))
+            .unwrap()
+            .iter()
+            .map(|p| p.id)
+            .collect()
+    };
+    s.run(&Infer);
+    assert_eq!(feed(), [2, 3]);
+
+    s.sql("UPDATE photos SET lat=NULL, lon=NULL, loc_source=NULL WHERE id=1");
+    assert_eq!(get(&s.run(&Infer), "cancelled"), 2);
+    assert!(feed().is_empty(), "位置の無い写真の画像は配信しない");
+
+    // 錨の位置が戻ると、`display` を保ったまま推定し直す
+    s.sql(&format!(
+        "UPDATE photos SET lat={}, lon={}, loc_source='exif' WHERE id=1",
+        TOKYO.0, TOKYO.1
+    ));
+    assert_eq!(get(&s.run(&Infer), "inferred"), 2);
+    for (id, display) in [(2, "derivatives/p2.jpg"), (3, "photos/p3.jpg")] {
+        let row = s.row(id);
+        assert_eq!(row["lat"], TOKYO.0, "{id}");
+        assert_eq!(row["loc_source"], "inferred", "{id}");
+        assert_eq!(row["display"], display, "{id}");
+    }
+    assert_eq!(feed(), [2, 3]);
 }
 
 #[test]
@@ -2253,6 +2302,7 @@ fn pythonのinfer_locationsとenrich_rowsと全列が一致する() {
     let cases = doc["cases"].as_array().unwrap();
     assert!(cases.len() >= 10);
     let mut steps_checked = 0;
+    let mut kept_checked = 0;
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let env: Vec<(String, String)> = case["env"]
@@ -2270,6 +2320,9 @@ fn pythonのinfer_locationsとenrich_rowsと全列が一致する() {
             s.cache.put("muni_table", muni.clone());
         }
         let enrich = enrich_for(&stub);
+        // Python は推定の取り消しで `display` も消す。Rust は残す（[`super::infer`] の「現行との違い」）。
+        // 取り消した行は、記録した期待値の `display` の代わりに、残した値と比べる
+        let mut kept: HashMap<i64, Value> = HashMap::new();
         for step in case["steps"].as_array().unwrap() {
             let step_name = step["name"].as_str().unwrap();
             let label = format!("{name}/{step_name}");
@@ -2317,6 +2370,7 @@ fn pythonのinfer_locationsとenrich_rowsと全列が一致する() {
                     "{label}: dry-run はキャッシュを書かない"
                 );
             }
+            let before = s.rows();
             let mut inferred = None;
             for what in step["run"].as_array().unwrap() {
                 match what.as_str().unwrap() {
@@ -2336,13 +2390,31 @@ fn pythonのinfer_locationsとenrich_rowsと全列が一致する() {
                 );
             }
             // photos の全列
-            let want: Vec<Map<String, Value>> = python["rows"]
+            let mut want: Vec<Map<String, Value>> = python["rows"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|r| r.as_object().unwrap().clone())
                 .collect();
             let got = s.rows();
+            for row in &mut want {
+                let id = row["id"].as_i64().unwrap();
+                let cancelled = before.iter().any(|b| {
+                    b["id"] == row["id"]
+                        && b["loc_source"] == "inferred"
+                        && !b["display"].is_null()
+                        && row["lat"].is_null()
+                });
+                if cancelled {
+                    let display = before.iter().find(|b| b["id"] == row["id"]).unwrap();
+                    kept.insert(id, display["display"].clone());
+                }
+                if let Some(display) = kept.get(&id) {
+                    assert!(row["display"].is_null(), "{label}: id={id}");
+                    row.insert("display".into(), display.clone());
+                    kept_checked += 1;
+                }
+            }
             assert_eq!(got.len(), want.len(), "{label}: 行数");
             for (g, w) in got.iter().zip(&want) {
                 assert_eq!(g, w, "{label}: id={}", w["id"]);
@@ -2387,6 +2459,10 @@ fn pythonのinfer_locationsとenrich_rowsと全列が一致する() {
         }
     }
     assert!(steps_checked >= 20, "{steps_checked}");
+    assert!(
+        kept_checked > 0,
+        "取り消しで `display` を残す場合を含むこと"
+    );
 }
 
 // ---------------------------------------------------------------- 段の並び

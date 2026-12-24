@@ -144,9 +144,9 @@ Rustでも意識して残すか、直すかを決める必要がある。
 | ローカルのmtimeが変わった | `mtime taken_at lat lon loc_source` を上書き（**手動GPSは失われる**）。`place elev display` をNULL。**Rust（T3.7）: Driveと同じく、`loc_source='manual'` の行は `lat lon loc_source place elev` を書かない**（`mtime`・`taken_at`・`display`・`indexed_at` は更新） | `drive.py:index_local` |
 | Drive側／ローカルから消えた | 行を削除（derivativeも削除）。`favorite`/`hidden`/`manual` も一緒に消える。**Rustも今のまま**（T3.7の決定: ②行の削除は変えない。消した行を旅行ブログが参照していても書き出しが止まらないよう、下の「写真の行が消える／idが変わる」で対応する） | `drive.py:index_drive` / `index_local` |
 | Driveのmd5変更時 `inferred_from`/`infer_dt_s` | UPDATEに含まれず、`loc_source` が `drive_meta`／NULL に変わっても**古い値が残る**（読む側は `loc_source` を見るため実害は小さい） | `drive.py:index_drive` |
-| 推定の錨が消えた | `inferred` の位置を取り消し、`lat lon loc_source inferred_from infer_dt_s display` をNULLへ。**derivativeのファイルは消さない**（`_thumb_for`・`loc_suggest._image_rel` が `derivatives/<drive_id>.jpg` を拾い直す） | `geo.py:infer_locations` |
+| 推定の錨が消えた | `inferred` の位置を取り消し、`lat lon loc_source inferred_from infer_dt_s display` をNULLへ。**derivativeのファイルは消さない**（`_thumb_for`・`loc_suggest._image_rel` が `derivatives/<drive_id>.jpg` を拾い直す）（Rust版は`display`を残す。[server.md §15.2](server.md#152-infer)） | `geo.py:infer_locations` |
 | `--organize` | 位置の無いローカル写真（`source='local' AND lat IS NULL'`）を `_excluded/no_gps/` へ移し、**行を削除**する。`favorite`/`hidden` も消える。起動引数 `--organize` の手動操作。**Rustも今のまま**（T3.7の決定: ②） | `drive.py:organize_photos` |
-| 推定の錨が消えた後のDrive写真 | `display=NULL` になったDrive写真は `fetch_derivatives`（`source='drive' AND display IS NULL`）が取り直し、`fetched_at` が新しくなる。表示側（E1の新着ブースト）で**新着扱いになり直す** | `geo.py:infer_locations`、`drive.py:fetch_derivatives` |
+| 推定の錨が消えた後のDrive写真 | `display=NULL` になったDrive写真は `fetch_derivatives`（`source='drive' AND display IS NULL`）が取り直し、`fetched_at` が新しくなる。表示側（E1の新着ブースト）で**新着扱いになり直す**（Rust版は取り消しで`display`を消さないので、この取り直しは起きない） | `geo.py:infer_locations`、`drive.py:fetch_derivatives` |
 | 写真の行が消える／idが変わる | 旅行ブログの下書きは画像を `photo_id` で参照する（`travel_blog.py:319` 付近）。行が消えるか再追加で別idになると、下書きの参照が切れる（書き出し時に `_photo_source` が400）。**Rust（T3.7、④）: 書き出しは、行が無い（`missing`）・`hidden`・表示用の画像が使えない（`no_image`）写真だけを飛ばして残りを書き出し、応答の `skipped` で知らせる**（飛ばした写真は manifest・Markdown・HTML から取り除く。全部飛んだら本文だけ。`dry_run` も数える。下書きの保存E15は写真を見ない）。idが変わること自体は今のまま | `travel_blog.py` |
 | `manual` | 再推定の対象外（`loc_source IS NULL OR 'inferred'` のみ再評価）。ほかの未解決写真の錨になる | `geo.py:infer_locations` |
 | 大量削除の保留（Rustで足した保護。T2.4。**T3.7の⑤で管理画面に表示**） | 消す行が50件超かつDriveの行の20%超、または一覧が空のときは、削除を保留する。**意図した削除も配信に残る**（`geoframe sync --allow-mass-delete`の1回だけで外れ、`serve`の定期実行では外せない。2026-11-02 に運用タブからの解除を追加。admin-ops） | `drive/`（Rust） |
@@ -380,7 +380,7 @@ Pythonの現行ログには、Rustでは出さないほうがよいものが含�
 | Drive側で消えた写真の削除 | 一覧に無い行を、derivative ごと削除（`favorite`/`hidden`/`manual` も消える） | `drive.py:index_drive` |
 | ローカルで消えた写真の削除 | 同上（`display` が `derivatives/` で始まる場合だけファイルを消す。`photos/` の原本は消さない） | `drive.py:index_local` |
 | 旧ミラー `photos/gdrive/` の除外 | パスのどこかに `gdrive` があれば索引しない | `drive.py:index_local` |
-| 位置推定の取り消し | 錨が消えたら `inferred` を取り消し、`display=NULL` にする（ファイルは残す） | `geo.py:infer_locations` |
+| 位置推定の取り消し | 錨が消えたら `inferred` を取り消し、`display=NULL` にする（ファイルは残す）（Rust版は`display`を残す） | `geo.py:infer_locations` |
 | 位置なし写真にもderivativeを作る | 位置が無くても管理画面で見て指定できるように、Drive写真は位置の有無で絞らず取得する。ローカルは位置ありだけ | `drive.py:fetch_derivatives` / `local_derivatives` |
 | 失敗してもEXIF付き原本を残さない | `finally` で一時ファイルを削除 | `drive.py:fetch_derivatives` |
 | 逆ジオの「空で確定」 | 応答が空でも確定扱い。通信失敗だけ再試行（`LIMIT 40` の占有防止） | `geo.py:enrich_rows` |
